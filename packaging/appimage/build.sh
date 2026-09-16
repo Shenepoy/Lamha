@@ -271,14 +271,37 @@ fi
 "$linuxdeploy" "${linuxdeploy_args[@]}"
 
 # linuxdeploy blacklists font shaping libraries even though GTK's Pango stack
-# links to them directly. Resolve the host copies and include them explicitly;
-# their remaining dependencies are handled by linuxdeploy above.
+# links to them directly. Include them explicitly, but resolve them from the
+# same GTK runtime prefix first. Pango and HarfBuzz must come from one
+# toolchain: falling back to ldconfig here can overwrite conda-forge's
+# HarfBuzz with an older host copy and leave Pango with unresolved symbols.
 copy_runtime_library() {
   local soname="$1"
   local source=""
+  local search_path
+  local search_dir
+  local -a search_dirs
+
+  for search_path in \
+    "${LD_GTK_LIBRARY_PATH:-}" \
+    "${LAMHA_GTK_PREFIX:+$LAMHA_GTK_PREFIX/lib}" \
+    "${LD_LIBRARY_PATH:-}"; do
+    [[ -n "$search_path" ]] || continue
+    IFS=: read -r -a search_dirs <<< "$search_path"
+    for search_dir in "${search_dirs[@]}"; do
+      [[ -n "$search_dir" ]] || continue
+      if [[ -f "$search_dir/$soname" ]]; then
+        source="$search_dir/$soname"
+        break 2
+      fi
+    done
+  done
+
   if command -v ldconfig >/dev/null 2>&1; then
-    source="$(ldconfig -p 2>/dev/null | \
+    if [[ -z "$source" ]]; then
+      source="$(ldconfig -p 2>/dev/null | \
       awk -v name="$soname" '$1 == name {print $NF; exit}' || true)"
+    fi
   fi
   if [[ -z "$source" || ! -f "$source" ]]; then
     source="$(ldd "$appdir/usr/bin/lamha" 2>/dev/null | \
@@ -301,6 +324,8 @@ copy_runtime_library() {
 }
 copy_runtime_library libharfbuzz.so.0
 copy_runtime_library libfreetype.so.6
+copy_runtime_library libfribidi.so.0
+copy_runtime_library libfontconfig.so.1
 copy_runtime_library libwayland-client.so.0
 
 # The GTK plugin currently emits an unconditional GDK_BACKEND=x11 hook. Fix

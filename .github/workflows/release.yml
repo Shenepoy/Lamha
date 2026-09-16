@@ -107,6 +107,9 @@ jobs:
           LAMHA_VERSION: ${{ needs.verify.outputs.version }}
         run: bash packaging/appimage/build.sh
 
+      - name: Smoke-test AppImage payload
+        run: bash scripts/ci/test_appimage_payload.sh dist/Lamha.AppDir
+
       - name: Check glibc baseline
         run: |
           bash ./scripts/ci/check_glibc.sh dist/Lamha.AppDir/usr/bin/lamha
