@@ -114,6 +114,11 @@
 
 يمكن الانتظار ثانية إلى عشر ثوانٍ حتى تظهر القوائم وحالات التمرير. يخفي التقاط
 النافذة لمحة، يأخذ لقطة Wayland صامتة، ثم يتيح اختيار النافذة بالمؤشر داخل لمحة.
+إذا لم يوفّر سطح المكتب هندسة النوافذ عبر AT-SPI، اسحب حدود النافذة كخيار بديل.
+
+تُرسل الصور المنسوخة من طبقة التحرير إلى حافظة Wayland بنوع `image/png` قبل
+إغلاق الطبقة، حتى لا تسجّل أدوات سجل الحافظة في جنوم بايتات PNG كنص. احذف يدويًا
+العناصر القديمة التي سُجّلت بشكل تالف.
 
 تُحفظ اللقطات في `$XDG_DATA_HOME/lamha/captures` (عادةً `~/.local/share/lamha/captures`).
 
@@ -121,8 +126,9 @@
 
 تحتفظ لمحة بسجل صغير وتقرير أعطال محليين في `$XDG_STATE_HOME/lamha` (عادةً
 `~/.local/state/lamha`). إذا أُغلقت لمحة بشكل غير متوقع، تعرض التقرير عند التشغيل
-التالي وتستطيع فتح بلاغ GitHub مُعبّأ مسبقًا. لا تُرفع أي بيانات تلقائيًا؛ راجع
-التقرير واحذف التفاصيل الخاصة قبل إرساله.
+التالي مع حقل مسار للقراءة فقط وأزرار النسخ والفتح ورابط بلاغ GitHub مُعبّأ مسبقًا؛
+وتبقى مجموعة الأزرار إلى اليمين في الواجهة العربية. لا تُرفع أي بيانات تلقائيًا؛
+راجع التقرير واحذف التفاصيل الخاصة قبل إرساله.
 
 </div>
 
@@ -140,7 +146,7 @@
 - `lamha-YY.0M.MICRO-linux-x86_64` — ثنائي مستقل (يحتاج GTK 4.22+ وGLib 2.86+ على الجهاز)
 - `Lamha-YY.0M.MICRO-x86_64.AppImage` — GTK 4 مضمّن؛ يحتاج glibc 2.35+ (أوبونتو 22.04 وفيدورا 36 وديبيان 12 وما بعد)
 
-اجعل الـ AppImage قابلاً للتنفيذ ثم شغّله. يستطيع [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) متابعة `https://github.com/Zyzto/Lamha/releases/latest`. الإصدارات تقويمية مثل الجَنَان: `YY.0M.MICRO` (أول إصدار في أغسطس 2026 هو `26.08.0`). الوسم `v26.08.0`. الرقم في ملف `VERSION`.
+اجعل الـ AppImage قابلاً للتنفيذ ثم شغّله. يستطيع [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) متابعة `https://github.com/Zyzto/Lamha/releases/latest`. الإصدارات تقويمية مثل الجَنَان: `YY.0M.MICRO` (كان أول إصدار في أغسطس 2026 هو `26.08.0`). يبدأ الوسم بـ `v` ويتبعُه الرقم الموجود في ملف `VERSION`.
 
 ### من المصدر
 
@@ -155,7 +161,7 @@
 
 ### AppImage
 
-يحتاج Go وملفات تطوير GTK4 و`pkg-config` و`curl`:
+يحتاج Go وملفات تطوير GTK4 وPipeWire و`pkg-config` و`curl`:
 
 ```bash
 make appimage
@@ -171,7 +177,7 @@ make appimage
 
 ## التطوير
 
-**المتطلبات:** Go `1.26` · GTK4 · `pkg-config`
+**المتطلبات:** Go `1.26` · GTK4 · PipeWire (`libpipewire-0.3`) · `pkg-config`
 
 على NixOS (أو مع Nix):
 
@@ -194,6 +200,14 @@ lamha --capture=window
 lamha --capture=screen
 ```
 
+يكتب مثال البوابة وPipeWire المستقل الإطار الذي تختاره في
+`window_capture.png` (أو في مسار يُمرّر كوسيط أول)، ويستخدم منتقي النوافذ فقط
+(`types=2`):
+
+```bash
+go run ./cmd/window-capture
+```
+
 ```bash
 make test
 make build
@@ -204,8 +218,8 @@ lamha --version
 لنشر إصدار: حدّث `VERSION` (أو `bash scripts/ci/next_version.sh`) ثم:
 
 ```bash
-git tag v26.08.0
-git push origin v26.08.0
+git tag "v$(tr -d '[:space:]' < VERSION)"
+git push origin master --follow-tags
 ```
 
 Actions تختبر وتبني الثنائي والـ AppImage وترفقهما بإصدار GitHub.
@@ -220,7 +234,7 @@ Actions تختبر وتبني الثنائي والـ AppImage وترفقهما 
 
 - **الواجهة** — GTK4 (gotk4)، طبقة والتقاط، عربية عبر `internal/i18n`
 - **الالتقاط** — صدفة جنوم ← gnome-screenshot ← كوين ← Spectacle ← بوابة صامتة
-- **اختيار النافذة** — لقطة Wayland صامتة ← هندسة النوافذ عبر AT-SPI ← تحديد بالمؤشر ← قصّ الإطار
+- **اختيار النافذة** — لقطة Wayland صامتة ← هندسة النوافذ عبر AT-SPI ← تحديد بالمؤشر ← قصّ الإطار (مع السحب كخيار بديل عند غياب البيانات)
 - **التحرير** — مستند `internal/annotate` (تراجع، اختبار إصابة، شبكة نقطية)
 - **اللوحة** — StatusNotifierItem + DBusMenu
 - **الإعدادات والاختصارات** — `~/.config/lamha/`

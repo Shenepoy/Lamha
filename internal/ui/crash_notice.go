@@ -111,6 +111,10 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 	root.Append(privacy)
 
 	actions := gtk.NewBox(gtk.OrientationHorizontal, 8)
+	// Align the action group against the physical right edge. GTK's
+	// AlignEnd is direction-aware, so an RTL action box would otherwise land
+	// on the left. Keep the button labels themselves in the application locale.
+	actions.SetDirection(gtk.TextDirLTR)
 	actions.SetHAlign(gtk.AlignEnd)
 
 	open := gtk.NewButtonWithLabel(i18n.T("Open report"))
@@ -147,9 +151,11 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 	})
 	dismiss := gtk.NewButtonWithLabel(i18n.T("Dismiss"))
 	dismiss.ConnectClicked(func() { finish(true) })
-	// Append actions from least to most important. GTK mirrors the box for
-	// RTL locales, so this keeps the dismiss action at the trailing edge and
-	// the suggested GitHub action at the leading edge in both directions.
+	for _, button := range []*gtk.Button{open, copy, reportButton, dismiss} {
+		applyDirection(&button.Widget)
+	}
+	// Keep the least disruptive action first and the GitHub action last; the
+	// action group is deliberately LTR so the order is stable in Arabic too.
 	actions.Append(dismiss)
 	actions.Append(open)
 	actions.Append(copy)

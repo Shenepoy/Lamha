@@ -95,7 +95,13 @@
 
 A delay (1–10 seconds) can wait for menus and hover states. Window capture hides
 Lamha, takes a silent Wayland screenshot, and performs the cursor-based window
-selection itself.
+selection itself. If the desktop does not expose window geometry through
+AT-SPI, drag the window bounds as a fallback.
+
+Images copied from the annotation overlay are published as a typed `image/png`
+Wayland selection before the overlay closes. This keeps GNOME clipboard-history
+tools from recording PNG bytes as text. Any malformed entries already in a
+clipboard history must be removed manually.
 
 Captures land in `$XDG_DATA_HOME/lamha/captures` (usually `~/.local/share/lamha/captures`).
 
@@ -103,8 +109,10 @@ Captures land in `$XDG_DATA_HOME/lamha/captures` (usually `~/.local/share/lamha/
 
 Lamha keeps a small local log and crash report under `$XDG_STATE_HOME/lamha`
 (usually `~/.local/state/lamha`). If the app exits unexpectedly, the next launch
-shows the report and can open a pre-filled GitHub issue. Nothing is uploaded
-automatically; review the report and remove private details before submitting it.
+shows the report with a read-only path field, copy/open actions, and a
+pre-filled GitHub issue link. The Arabic layout keeps this action group on the
+right. Nothing is uploaded automatically; review the report and remove private
+details before submitting it.
 
 ---
 
@@ -118,9 +126,12 @@ Tagged builds publish a Linux binary and an AppImage:
 - `lamha-YY.0M.MICRO-linux-x86_64` — standalone binary (needs GTK 4.22+ / GLib 2.86+ on the host)
 - `Lamha-YY.0M.MICRO-x86_64.AppImage` — bundled GTK 4; needs glibc 2.35+ (Ubuntu 22.04, Fedora 36, Debian 12, and later)
 
-Mark the AppImage executable, then run it. [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) can follow `https://github.com/Zyzto/Lamha/releases/latest`. Versions are calendar versions like Janan: `YY.0M.MICRO` (first August 2026 release is `26.08.0`). Tag `v26.08.0`. The number lives in `VERSION`.
+Mark the AppImage executable, then run it. [AppImageUpdate](https://github.com/AppImage/AppImageUpdate) can follow `https://github.com/Zyzto/Lamha/releases/latest`. Versions are calendar versions like Janan: `YY.0M.MICRO` (the first August 2026 release was `26.08.0`). The tag is `v` followed by the value in `VERSION`.
 
-Official AppImages include `wl-copy` for reliable image clipboard export on Wayland. Source installs should install the `wl-clipboard` package when captures are started from a global shortcut or while Lamha is hidden.
+Official AppImages include `wl-copy` for text clipboard operations started from
+global shortcuts. Image captures use GTK's typed Wayland provider so clipboard
+history preserves them as `image/png`; source installs should still install the
+`wl-clipboard` package for background text copies.
 
 ### From source
 
@@ -191,8 +202,8 @@ lamha --version
 Cut a release by bumping `VERSION` (or `bash scripts/ci/next_version.sh`), committing, then:
 
 ```bash
-git tag v26.08.0
-git push origin v26.08.0
+git tag "v$(tr -d '[:space:]' < VERSION)"
+git push origin master --follow-tags
 ```
 
 Actions tests, builds the binary and AppImage, and attaches them to the GitHub Release.
@@ -203,7 +214,7 @@ Actions tests, builds the binary and AppImage, and attaches them to the GitHub R
 
 - **UI** — GTK4 (gotk4), overlay + editor, Arabic via `internal/i18n`
 - **Grab** — GNOME Shell D-Bus → gnome-screenshot → KWin → Spectacle → silent portal
-- **Window selection** — silent Wayland screenshot → AT-SPI window geometry → cursor hit-test → cropped frame
+- **Window selection** — silent Wayland screenshot → AT-SPI window geometry → cursor hit-test → cropped frame (drag fallback when metadata is unavailable)
 - **Markup** — `internal/annotate` document (undo, hit-test, raster cache)
 - **Tray** — StatusNotifierItem + DBusMenu
 - **Prefs / keys** — `~/.config/lamha/`
