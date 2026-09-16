@@ -32,7 +32,11 @@ else
   "$MAMBA_BIN" install -y -p "$PREFIX" -c conda-forge "${specs[@]}"
 fi
 
-pc_path="$PREFIX/lib/pkgconfig:${PREFIX}/share/pkgconfig"
+# Keep the conda GTK metadata first, but retain the host PipeWire metadata.
+# PipeWire is intentionally taken from the Ubuntu host so the AppImage can
+# connect to the compositor's portal-provided remote at runtime.
+multiarch="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linux-gnu)"
+pc_path="$PREFIX/lib/pkgconfig:${PREFIX}/share/pkgconfig:/usr/lib/${multiarch}/pkgconfig:/usr/share/pkgconfig"
 export_var LAMHA_GTK_PREFIX "$PREFIX"
 export_var PKG_CONFIG_PATH "$pc_path"
 export_var PKG_CONFIG_LIBDIR "$pc_path"

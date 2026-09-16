@@ -7,6 +7,7 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   gcc \
   libc6-dev \
+  libpipewire-0.3-dev \
   curl \
   ca-certificates \
   file \

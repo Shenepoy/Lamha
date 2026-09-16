@@ -117,14 +117,25 @@ func atspiRoleName(conn *dbus.Conn, ref atspiRef) string {
 }
 
 func atspiName(conn *dbus.Conn, ref atspiRef) string {
-	var name string
-	_ = conn.Object(ref.Dest, ref.Path).Call("org.a11y.atspi.Accessible.GetName", 0).Store(&name)
+	var value dbus.Variant
+	// Name is an AT-SPI property, not a GetName method. Some AT-SPI
+	// implementations tolerate the latter, but GNOME's registry does not;
+	// reading the property also keeps titles available for filtering and logs.
+	if err := conn.Object(ref.Dest, ref.Path).Call(
+		"org.freedesktop.DBus.Properties.Get", 0,
+		"org.a11y.atspi.Accessible", "Name",
+	).Store(&value); err != nil {
+		return ""
+	}
+	name, _ := value.Value().(string)
 	return name
 }
 
 const (
 	atspiStateActive  = 1
-	atspiStateFocused = 12
+	// ATK_STATE_FOCUSED is the eleventh state (the first state is INVALID),
+	// so its zero-based bit index is 10. Bit 12 is ICONIFIED.
+	atspiStateFocused = 10
 )
 
 func atspiIsFocused(conn *dbus.Conn, ref atspiRef) bool {
@@ -144,10 +155,20 @@ func atspiStateHas(states []uint32, bit uint32) bool {
 }
 
 func atspiExtents(conn *dbus.Conn, ref atspiRef) (image.Rectangle, bool) {
-	var x, y, w, h int32
-	err := conn.Object(ref.Dest, ref.Path).Call("org.a11y.atspi.Component.GetExtents", 0, int32(0)).Store(&x, &y, &w, &h)
-	if err != nil || w < 1 || h < 1 {
+	var extents struct {
+		X      int32
+		Y      int32
+		Width  int32
+		Height int32
+	}
+	// GetExtents takes exactly one argument: the coordinate type. The previous
+	// extra argument made every GNOME AT-SPI extent request fail, leaving the
+	// cursor picker with no windows to hit-test.
+	err := conn.Object(ref.Dest, ref.Path).Call(
+		"org.a11y.atspi.Component.GetExtents", 0, uint32(0),
+	).Store(&extents)
+	if err != nil || extents.Width < 1 || extents.Height < 1 {
 		return image.Rectangle{}, false
 	}
-	return image.Rect(int(x), int(y), int(x+w), int(y+h)), true
+	return image.Rect(int(extents.X), int(extents.Y), int(extents.X+extents.Width), int(extents.Y+extents.Height)), true
 }

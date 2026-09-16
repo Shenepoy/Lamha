@@ -18,6 +18,7 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   CGO_ENABLED: "1"
+  CGO_CFLAGS_ALLOW: "-fno-strict-overflow|-fno-strict-aliasing"
 
 jobs:
   test-and-build:

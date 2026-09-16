@@ -37,7 +37,7 @@ func (w *Window) refreshLocale() {
 	w.captureArea.SetLabel(i18n.T("Area"))
 	w.captureArea.SetTooltipText(i18n.T("Freeze the screen, then select and mark up an area in Lamha"))
 	w.captureWindow.SetLabel(i18n.T("Window"))
-	w.captureWindow.SetTooltipText(i18n.T("Window capture is temporarily unavailable"))
+	w.captureWindow.SetTooltipText(i18n.T("Click a window on the desktop, then mark it up in Lamha"))
 	w.captureScreen.SetLabel(i18n.T("Screen"))
 	w.captureScreen.SetTooltipText(i18n.T("Freeze the screen, then mark it up in Lamha"))
 	if w.menuBtn != nil {

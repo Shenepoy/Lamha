@@ -5,6 +5,7 @@ set -e
 
 this_dir="$(readlink -f "$(dirname "$0")")"
 export PATH="$this_dir/usr/bin:${PATH:-}"
+export LD_LIBRARY_PATH="$this_dir/usr/lib:/run/current-system/sw/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 source "$this_dir/apprun-hooks/linuxdeploy-plugin-gtk.sh"
 
 exec "$this_dir/usr/bin/lamha" "$@"

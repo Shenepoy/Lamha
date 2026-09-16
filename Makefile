@@ -1,5 +1,8 @@
 VERSION := $(shell cat VERSION)
 GOLDFLAGS := -X github.com/lamha-app/lamha/internal/version.Version=$(VERSION)
+# libspa's pkg-config metadata may include compiler flags rejected by cgo's
+# default allow-list. Keep direct Makefile builds as portable as CI builds.
+export CGO_CFLAGS_ALLOW ?= -fno-strict-overflow|-fno-strict-aliasing
 
 .PHONY: run build test fmt appimage
 

@@ -30,6 +30,7 @@ sudo apt-get install -y --no-install-recommends \
   libgdk-pixbuf-2.0-dev \
   librsvg2-dev \
   libgraphene-1.0-dev \
+  libpipewire-0.3-dev \
   gir1.2-gtk-4.0 \
   fonts-noto-core
 

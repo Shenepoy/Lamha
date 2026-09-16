@@ -110,10 +110,18 @@ func (w *Window) openCaptureOverlayOn(mode CaptureMode, staging string, frames [
 		size := doc.Size()
 		ov.setSelection(image.Rect(0, 0, size.X, size.Y))
 	case CaptureWindow:
-		if mon.Empty() {
-			mon = monitorRect(w.window)
+		if frames == nil {
+			// ScreenCast already returned one complete window image; there is no
+			// second hit-test step and the save region is the full frame.
+			ov.windowLocked = true
+			size := doc.Size()
+			ov.setSelection(image.Rect(0, 0, size.X, size.Y))
+		} else {
+			if mon.Empty() {
+				mon = monitorRect(w.window)
+			}
+			ov.frames = mapWindowFrames(frames, doc.Size(), mon)
 		}
-		ov.frames = mapWindowFrames(frames, doc.Size(), mon)
 	}
 	w.parkTransientWindows()
 	ov.build()
@@ -185,6 +193,8 @@ func (o *captureOverlay) build() {
 	o.canvas.SetHExpand(true)
 	o.canvas.SetVExpand(true)
 	o.canvas.SetFocusable(true)
+	o.canvas.SetFocusOnClick(true)
+	o.canvas.SetCanTarget(true)
 	o.canvas.SetCursorFromName(o.cursorName())
 	o.canvas.SetDrawFunc(o.draw)
 	o.stepPop = newStepNumberPop(o.nudgeStep)
@@ -229,6 +239,29 @@ func (o *captureOverlay) build() {
 	})
 
 	o.window.SetChild(o.host)
+	// Wayland may ignore a focus request made before the toplevel is mapped.
+	// Retry from both map signals and an idle callback after Present so the
+	// canvas owns keyboard focus before the user starts dragging.
+	focus := func(stage string) {
+		if o.window == nil || o.canvas == nil || !o.window.Mapped() {
+			return
+		}
+		o.window.SetFocus(o.canvas)
+		focused := o.canvas.GrabFocus()
+		o.trace.log("focus", "%s result=%v window=%v canvas=%v", stage, focused, widgetGeom(o.window), widgetGeom(o.canvas))
+	}
+	o.window.ConnectMap(func() {
+		glib.IdleAdd(func() bool {
+			focus("window-map")
+			return false
+		})
+	})
+	o.canvas.ConnectMap(func() {
+		glib.IdleAdd(func() bool {
+			focus("canvas-map")
+			return false
+		})
+	})
 }
 
 func (o *captureOverlay) buildChrome() {
@@ -369,6 +402,15 @@ func (o *captureOverlay) bindGestures() {
 			return
 		}
 		point := o.view.ToImage(x, y)
+		// Window capture is cursor-driven: once the pointer is over a reported
+		// window, a normal click locks and crops that window. A drag remains a
+		// supported fallback for desktops where AT-SPI cannot report geometry.
+		if o.mode == CaptureWindow && o.tool == annotate.ToolSelect && !o.windowLocked && !o.justDragged {
+			if frame := grab.FrameAt(o.frames, image.Pt(int(point.X), int(point.Y))); !frame.Empty() {
+				o.lockWindow(frame)
+				return
+			}
+		}
 		if o.tool == annotate.ToolSelect || o.tool == annotate.ToolMove {
 			if o.justDragged {
 				o.justDragged = false
@@ -1022,6 +1064,12 @@ func (o *captureOverlay) confirm() {
 	rendered := o.doc.RenderRegion(o.selection)
 	copyOnSave := o.copyOnSave.Active()
 	parent := o.parent
+	// Transfer the image while the overlay still has Wayland keyboard focus.
+	// The display/provider keeps it alive after the overlay closes.
+	var clipboardErr error
+	if copyOnSave {
+		clipboardErr = copyCapturedImage(rendered)
+	}
 	o.dismiss(func() {
 		parent.setBusy(true, i18n.T("Saving capture…"))
 		if parent.restoreAfterCapture {
@@ -1042,16 +1090,19 @@ func (o *captureOverlay) confirm() {
 				return
 			}
 
+			// Clipboard ownership belongs to the application's GDK display,
+			// not the short-lived overlay.
 			message := i18n.Tf("Saved %s", saved.Path)
+			parent.showCapture(saved, message)
+			parent.prependHistory(saved)
 			if copyOnSave {
-				if err := copyImageFileForCapture(saved.Path); err != nil {
-					message = i18n.Tf("Saved, but clipboard copy failed: %s", err.Error())
+				if clipboardErr != nil {
+					message = i18n.Tf("Saved, but clipboard copy failed: %s", clipboardErr.Error())
 				} else {
 					message = i18n.T("Saved and copied to the clipboard.")
 				}
+				parent.status.SetText(message)
 			}
-			parent.showCapture(saved, message)
-			parent.prependHistory(saved)
 			if !parent.restoreAfterCapture {
 				parent.Notify("Lamha", message)
 			}
@@ -1189,8 +1240,22 @@ func (o *captureOverlay) showOnMonitor(width, height int, monitor *gdk.Monitor) 
 		o.borrowed, o.window.Mapped(), o.window.IsFullscreen())
 	o.window.Present()
 	if o.canvas != nil {
+		o.window.SetFocus(o.canvas)
 		o.canvas.GrabFocus()
 		o.canvas.QueueDraw()
+	}
+	// Present and fullscreen are asynchronous on Wayland. A short retry is
+	// intentional: the first request can run before the compositor has mapped
+	// the surface, leaving Escape and pointer gestures without a focus owner.
+	for _, delay := range []uint{0, 50, 160} {
+		glib.TimeoutAdd(delay, func() bool {
+			if o.window == nil || o.canvas == nil {
+				return false
+			}
+			o.window.SetFocus(o.canvas)
+			o.canvas.GrabFocus()
+			return false
+		})
 	}
 	glib.TimeoutAdd(80, func() bool {
 		if o.window == nil {
@@ -1246,7 +1311,7 @@ func (o *captureOverlay) coverMonitor(width, height int) {
 }
 
 func (o *captureOverlay) cursorName() string {
-	if o.mode == CaptureWindow && o.tool == annotate.ToolSelect && len(o.frames) > 1 {
+	if o.mode == CaptureWindow && o.tool == annotate.ToolSelect && !o.windowLocked && len(o.frames) > 0 {
 		return "pointer"
 	}
 	return cursorForTool(o.tool)

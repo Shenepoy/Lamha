@@ -100,6 +100,7 @@ func FrameAt(frames []image.Rectangle, p image.Point) image.Rectangle {
 func filterWindows(frames []WindowFrame) []WindowFrame {
 	self := os.Getpid()
 	out := frames[:0]
+	seen := make(map[image.Rectangle]int, len(frames))
 	for _, frame := range frames {
 		if frame.Bounds.Dx() < 32 || frame.Bounds.Dy() < 32 {
 			continue
@@ -107,10 +108,28 @@ func filterWindows(frames []WindowFrame) []WindowFrame {
 		if frame.PID == self && self > 0 {
 			continue
 		}
-		class := strings.ToLower(frame.Class + " " + frame.Title)
-		if strings.Contains(class, "lamha") {
+		identity := strings.ToLower(strings.TrimSpace(frame.Class + " " + frame.Title))
+		title := strings.ToLower(strings.TrimSpace(frame.Title))
+		// GNOME exposes its own stage through AT-SPI as a regular window. It is
+		// not a selectable application window and would otherwise win the
+		// cursor hit-test over the desktop.
+		if strings.Contains(identity, "lamha") ||
+			strings.Contains(identity, "gnome-shell") ||
+			strings.Contains(identity, "org.gnome.shell") ||
+			title == "main stage" {
 			continue
 		}
+		// Accessibility backends can report the same mapped surface more than
+		// once (for example, a Nautilus window and its transient wrapper). The
+		// pixels and crop are identical, so keep one rectangle and prefer a
+		// focused entry when available.
+		if index, ok := seen[frame.Bounds]; ok {
+			if frame.Focused && !out[index].Focused {
+				out[index] = frame
+			}
+			continue
+		}
+		seen[frame.Bounds] = len(out)
 		out = append(out, frame)
 	}
 	return out

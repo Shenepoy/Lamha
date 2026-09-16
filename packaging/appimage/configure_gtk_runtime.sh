@@ -53,6 +53,27 @@ if [[ -f "$apprun" ]] && ! grep -q 'export PATH="\$this_dir/usr/bin:' "$apprun";
   mv -f "$apprun_tmp" "$apprun"
   apprun_tmp=""
 fi
+
+# Keep bundled GTK/GStreamer libraries ahead of host copies. linuxdeploy can
+# regenerate AppRun after installing the custom launcher, so repair this in
+# the final AppDir as well.
+if [[ -f "$apprun" ]] && ! grep -q 'export LD_LIBRARY_PATH="\$this_dir/usr/lib' "$apprun"; then
+  apprun_tmp="$(mktemp "${apprun}.XXXXXX")"
+  trap 'rm -f "${hook_tmp:-}" "${apprun_tmp:-}"' EXIT
+  awk '
+    !inserted && /^this_dir=/ {
+      print
+      print "export LD_LIBRARY_PATH=\"$this_dir/usr/lib:/run/current-system/sw/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\""
+      inserted = 1
+      next
+    }
+    { print }
+    END { if (!inserted) exit 1 }
+  ' "$apprun" > "$apprun_tmp"
+  chmod --reference="$apprun" "$apprun_tmp"
+  mv -f "$apprun_tmp" "$apprun"
+  apprun_tmp=""
+fi
 rm -f "$appdir/AppRun.wrapped"
 
 # Older linuxdeploy-plugin-gtk releases force X11 because their generated

@@ -68,41 +68,28 @@ func TestCopyWithWaylandCLIDoesNotWaitForForkedOwner(t *testing.T) {
 	}
 }
 
-func TestCopyImageFileForCaptureUsesWaylandPayload(t *testing.T) {
+// Without a GTK display, image copies must fail rather than silently falling
+// back to wl-copy and corrupting clipboard history.
+func TestImageCopyDoesNotFallBackToCLI(t *testing.T) {
 	directory := t.TempDir()
-	argsPath := filepath.Join(directory, "args")
-	dataPath := filepath.Join(directory, "data")
-	commandPath := filepath.Join(directory, "wl-copy")
-	command := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CLIPBOARD_TEST_ARGS\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$CLIPBOARD_TEST_DATA\"\n"
-	if err := os.WriteFile(commandPath, []byte(command), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	imagePath := filepath.Join(directory, "capture.png")
-	wantData := []byte("capture png bytes")
-	if err := os.WriteFile(imagePath, wantData, 0o600); err != nil {
+	marker := filepath.Join(directory, "called")
+	command := "#!/bin/sh\nprintf called > \"$CLIPBOARD_TEST_CALLED\"\n"
+	if err := os.WriteFile(filepath.Join(directory, "wl-copy"), []byte(command), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", directory)
 	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
-	t.Setenv("CLIPBOARD_TEST_ARGS", argsPath)
-	t.Setenv("CLIPBOARD_TEST_DATA", dataPath)
-
-	if err := copyImageFileForCapture(imagePath); err != nil {
-		t.Fatalf("copyImageFileForCapture() error = %v", err)
-	}
-
-	args, err := os.ReadFile(argsPath)
-	if err != nil {
+	t.Setenv("CLIPBOARD_TEST_CALLED", marker)
+	imagePath := filepath.Join(directory, "capture.png")
+	if err := os.WriteFile(imagePath, []byte("test image"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(string(args)), "--type\nimage/png"; got != want {
-		t.Fatalf("wl-copy args = %q, want %q", got, want)
+	for _, copyImage := range []func(string) error{copyImageFileForCapture, copyImageFile} {
+		if err := copyImage(imagePath); err == nil {
+			t.Fatal("expected error without a GTK display")
+		}
 	}
-	data, err := os.ReadFile(dataPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != string(wantData) {
-		t.Fatalf("wl-copy data = %q, want %q", data, wantData)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("image copy invoked wl-copy")
 	}
 }

@@ -3,6 +3,8 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"mime"
 	"os"
@@ -14,26 +16,22 @@ import (
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 )
 
-// copyImageFile is used by interactive UI actions. GTK associates this
-// clipboard request with the current input event, which is the most reliable
-// path for an explicit Copy button or menu action.
+// copyImageFile publishes an image from a focused app window on the GTK thread.
 func copyImageFile(path string) error {
-	texture, err := gdk.NewTextureFromFilename(path)
-	if err != nil {
-		return fmt.Errorf("load image for clipboard: %w", err)
-	}
-	display := gdk.DisplayGetDefault()
-	if display == nil {
-		return fmt.Errorf("no display is available for the clipboard")
-	}
-	display.Clipboard().SetTexture(texture)
-	return nil
+	return copyImageFileForCapture(path)
 }
 
-// copyImageFileForCapture is used after an asynchronous capture. It cannot
-// rely on a GTK input serial because the capture may have started from a
-// global shortcut while Lamha was hidden, so prefer wl-copy's data-control
-// protocol there.
+// copyCapturedImage must run before dismissing the focused capture overlay.
+// Publishing after an asynchronous disk save can lose Wayland selection focus.
+func copyCapturedImage(img image.Image) error {
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
+		return fmt.Errorf("encode clipboard image: %w", err)
+	}
+	return copyClipboardBytes(data.Bytes(), "image/png")
+}
+
+// copyImageFileForCapture runs on the GTK thread with a focused app window.
 func copyImageFileForCapture(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -46,6 +44,9 @@ func copyImageFileForCapture(path string) error {
 }
 
 func copyText(text string) error {
+	if isWaylandClipboard() {
+		return copyClipboardBytes([]byte(text), "text/plain;charset=utf-8")
+	}
 	display := gdk.DisplayGetDefault()
 	if display == nil {
 		return fmt.Errorf("no display is available for the clipboard")
@@ -62,11 +63,24 @@ func imageClipboardMIME(path string) string {
 }
 
 func copyClipboardBytes(data []byte, mimeType string) error {
+	if strings.HasPrefix(mimeType, "image/") {
+		// Clipboard Indicator probes text formats even for image-only offers.
+		// wl-copy 2.3.0 answers unsupported requests with its payload too, so
+		// history stores PNG as text. GDK rejects mismatched MIME requests.
+		// Never fall back to wl-copy for images.
+		return copyWithGDK(data, mimeType)
+	}
 	if isWaylandClipboard() {
 		if err := copyWithWaylandCLI(data, mimeType); err == nil {
+			log.Printf("clipboard: copied %d bytes as %s via wl-copy", len(data), mimeType)
 			return nil
 		} else {
-			log.Printf("clipboard: wl-copy unavailable or failed: %v", err)
+			log.Printf("clipboard: wl-copy unavailable or failed; trying GDK: %v", err)
+			if gdkErr := copyWithGDK(data, mimeType); gdkErr == nil {
+				return nil
+			} else {
+				return fmt.Errorf("Wayland clipboard failed (wl-copy: %v; GDK: %v)", err, gdkErr)
+			}
 		}
 	}
 
@@ -88,10 +102,8 @@ func isWaylandClipboard() bool {
 	return os.Getenv("WAYLAND_DISPLAY") != ""
 }
 
-// copyWithWaylandCLI uses the Wayland data-control protocol through wl-copy.
-// Unlike wl_data_device.set_selection, data-control does not require a recent
-// pointer/keyboard serial, so captures started from a global shortcut can be
-// copied reliably while Lamha is hidden.
+// copyWithWaylandCLI is used for text. wl-copy chooses data-control when
+// available, otherwise obtains an input serial through a popup surface.
 func copyWithWaylandCLI(data []byte, mimeType string) error {
 	path, err := exec.LookPath("wl-copy")
 	if err != nil {

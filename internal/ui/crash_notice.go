@@ -14,7 +14,7 @@ import (
 // ShowCrashNotice explains an unexpected previous exit and offers explicit
 // actions for reviewing or reporting the local diagnostics.
 func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
-	if w == nil || w.window == nil || report.Text == "" {
+	if w == nil || w.window == nil || report.Text == "" || w.crashNotice != nil {
 		return
 	}
 
@@ -27,14 +27,22 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 	applyDirection(&win.Widget)
 	win.SetTransientFor(&w.window.Window)
 	win.SetModal(true)
-	win.SetDefaultSize(560, 360)
+	// Keep the width comfortable for the report path, but let GTK calculate the
+	// height from the content. A fixed height leaves a large empty area when
+	// translations or shorter reports need less space.
+	win.SetDefaultSize(560, -1)
 
 	closed := false
-	finish := func(clear bool) {
+	var finish func(clear bool)
+	finish = func(clear bool) {
 		if closed {
 			return
 		}
 		closed = true
+		if w.crashNotice == win {
+			w.crashNotice = nil
+			w.crashNoticeFinish = nil
+		}
 		if clear && reviewed != nil {
 			reviewed()
 		}
@@ -44,6 +52,8 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 		finish(true)
 		return true
 	})
+	w.crashNotice = win
+	w.crashNoticeFinish = finish
 
 	root := gtk.NewBox(gtk.OrientationVertical, 12)
 	root.SetMarginTop(24)
@@ -62,12 +72,36 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 	alignStart(detail)
 	root.Append(detail)
 
-	path := gtk.NewLabel(i18n.Tf("Report saved at:\n%s", report.Path))
-	path.SetWrap(true)
-	path.SetSelectable(true)
-	path.SetCSSClasses([]string{"dim-label", "dimmed", "monospace"})
-	alignStart(path)
-	root.Append(path)
+	pathTitle := gtk.NewLabel(i18n.T("Report saved at:"))
+	pathTitle.SetCSSClasses([]string{"dim-label", "dimmed"})
+	alignStart(pathTitle)
+	root.Append(pathTitle)
+
+	pathRow := gtk.NewBox(gtk.OrientationHorizontal, 8)
+	pathRow.SetHExpand(true)
+	pathEntry := gtk.NewEntry()
+	pathEntry.SetText(report.Path)
+	pathEntry.SetEditable(false)
+	pathEntry.SetHExpand(true)
+	pathEntry.SetTooltipText(report.Path)
+	// File-system paths are always left-to-right, even in the Arabic UI.
+	pathEntry.SetDirection(gtk.TextDirLTR)
+	pathEntry.SetAlignment(0)
+	pathEntry.SetCSSClasses([]string{"monospace"})
+	pathRow.Append(pathEntry)
+
+	copyPath := gtk.NewButtonWithLabel(i18n.T("Copy report path"))
+	copyPath.SetTooltipText(report.Path)
+	copyPath.ConnectClicked(func() {
+		if err := copyText(report.Path); err != nil {
+			log.Printf("could not copy crash report path: %v", err)
+			w.status.SetText(i18n.Tf("Could not copy report path: %v", err))
+			return
+		}
+		w.status.SetText(i18n.T("Report path copied to the clipboard."))
+	})
+	pathRow.Append(copyPath)
+	root.Append(pathRow)
 
 	privacy := gtk.NewLabel(i18n.T("Review the report before sharing. It may contain file paths and other details from the app log."))
 	privacy.SetWrap(true)
@@ -86,8 +120,6 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 			w.status.SetText(i18n.Tf("Could not open crash report: %v", err))
 		}
 	})
-	actions.Append(open)
-
 	copy := gtk.NewButtonWithLabel(i18n.T("Copy report"))
 	copy.ConnectClicked(func() {
 		if err := copyText(report.Text); err != nil {
@@ -98,8 +130,6 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 		w.status.SetText(i18n.T("Crash report copied to the clipboard."))
 		finish(true)
 	})
-	actions.Append(copy)
-
 	reportButton := gtk.NewButtonWithLabel(i18n.T("Report on GitHub"))
 	reportButton.SetCSSClasses([]string{"suggested-action"})
 	reportButton.ConnectClicked(func() {
@@ -115,13 +145,35 @@ func (w *Window) ShowCrashNotice(report crash.Report, reviewed func()) {
 		}
 		finish(true)
 	})
-	actions.Append(reportButton)
-
 	dismiss := gtk.NewButtonWithLabel(i18n.T("Dismiss"))
 	dismiss.ConnectClicked(func() { finish(true) })
+	// Append actions from least to most important. GTK mirrors the box for
+	// RTL locales, so this keeps the dismiss action at the trailing edge and
+	// the suggested GitHub action at the leading edge in both directions.
 	actions.Append(dismiss)
+	actions.Append(open)
+	actions.Append(copy)
+	actions.Append(reportButton)
 	root.Append(actions)
 
 	win.SetChild(root)
 	win.Present()
+}
+
+// dismissCrashNotice closes the optional crash report dialog without marking
+// the report reviewed. Capture is an explicit user action, so it must be able
+// to proceed even when the notice is still open; the report remains on disk
+// and will be offered again on the next launch.
+func (w *Window) dismissCrashNotice() {
+	if w == nil {
+		return
+	}
+	if finish := w.crashNoticeFinish; finish != nil {
+		finish(false)
+		return
+	}
+	if w.crashNotice != nil {
+		w.crashNotice.Destroy()
+		w.crashNotice = nil
+	}
 }

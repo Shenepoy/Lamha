@@ -53,10 +53,26 @@ func TestFilterWindowsDropsTinyAndSelf(t *testing.T) {
 	frames := []WindowFrame{
 		{Title: "Tiny", Bounds: image.Rect(0, 0, 10, 10)},
 		{Title: "Lamha capture", Class: "io.github.lamha.Lamha", Bounds: image.Rect(0, 0, 800, 600)},
+		{Title: "Main stage", Class: "org.gnome.Shell window", Bounds: image.Rect(0, 0, 1920, 1080)},
 		{Title: "OK", Bounds: image.Rect(0, 0, 400, 300)},
 	}
 	got := filterWindows(frames)
 	if len(got) != 1 || got[0].Title != "OK" {
 		t.Fatalf("filterWindows() = %+v", got)
+	}
+}
+
+func TestFilterWindowsDeduplicatesBounds(t *testing.T) {
+	bounds := image.Rect(10, 20, 410, 320)
+	frames := []WindowFrame{
+		{Title: "Nautilus wrapper", Bounds: bounds},
+		{Title: "Files", Bounds: bounds, Focused: true},
+	}
+	got := filterWindows(frames)
+	if len(got) != 1 {
+		t.Fatalf("filterWindows() returned %d frames, want one: %+v", len(got), got)
+	}
+	if !got[0].Focused || got[0].Title != "Files" {
+		t.Fatalf("filterWindows() did not prefer focused duplicate: %+v", got[0])
 	}
 }

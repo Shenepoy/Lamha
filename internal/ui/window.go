@@ -45,6 +45,8 @@ type Window struct {
 	emptyPreview        *gtk.Label
 	settingsWin         *gtk.Window
 	aboutWin            *gtk.Window
+	crashNotice         *gtk.Window
+	crashNoticeFinish   func(clear bool)
 	lastCapture         *capture.SavedCapture
 	menuTarget          *capture.SavedCapture
 	editor              *editor
@@ -136,9 +138,10 @@ func (w *Window) StartCapture(mode CaptureMode) {
 		w.Present()
 		return
 	}
-	if mode == CaptureWindow {
-		return
-	}
+	// A pending crash report is shown in a modal window. Close that window
+	// before starting a capture so it cannot retain the input grab while the
+	// fullscreen capture overlay is mapped.
+	w.dismissCrashNotice()
 	w.startCapture(mode)
 }
 
@@ -170,8 +173,8 @@ func (w *Window) build() {
 	w.captureArea.ConnectClicked(func() { w.StartCapture(CaptureArea) })
 	modes.Append(w.captureArea)
 	w.captureWindow = gtk.NewButtonWithLabel(i18n.T("Window"))
-	w.captureWindow.SetSensitive(false)
-	w.captureWindow.SetTooltipText(i18n.T("Window capture is temporarily unavailable"))
+	w.captureWindow.SetTooltipText(i18n.T("Click a window on the desktop, then mark it up in Lamha"))
+	w.captureWindow.ConnectClicked(func() { w.StartCapture(CaptureWindow) })
 	modes.Append(w.captureWindow)
 	w.captureScreen = gtk.NewButtonWithLabel(i18n.T("Screen"))
 	w.captureScreen.SetTooltipText(i18n.T("Freeze the screen, then mark it up in Lamha"))
@@ -423,7 +426,7 @@ func (w *Window) captureFailed(err error) {
 func (w *Window) setBusy(busy bool, message string) {
 	w.busy = busy
 	w.captureArea.SetSensitive(!busy)
-	w.captureWindow.SetSensitive(false)
+	w.captureWindow.SetSensitive(!busy)
 	w.captureScreen.SetSensitive(!busy)
 	w.delay.SetSensitive(!busy)
 	if busy {

@@ -8,8 +8,8 @@
 
 <p align="center">
   <strong>Freeze the screen. Mark what matters.</strong><br/>
-  A silent screenshot, then Lamha’s own overlay for select and markup —<br/>
-  no GNOME or KDE picker. Go · GTK4 · Wayland.
+  A fast screenshot, then Lamha’s own overlay for select and markup.<br/>
+  Go · GTK4 · Wayland · XDG ScreenCast · PipeWire.
 </p>
 
 <p align="center">
@@ -76,8 +76,8 @@
 
 | | |
 |---|---|
-| **Silent grab** | Freezes the display through GNOME Shell, KWin, or Spectacle. The interactive portal picker is never launched. |
-| **Select** | Area, window, or full screen — after the freeze, in Lamha’s overlay. |
+| **Silent grab** | Captures the display through GNOME Shell, KWin, Spectacle, or the screenshot portal. |
+| **Select** | Area and full screen use Lamha’s overlay; Window takes a silent Wayland monitor shot, then follows the cursor in Lamha’s overlay. |
 | **Markup** | Pen, arrow, box, ellipse, highlight, blur, numbered steps, text, magic erase, area erase. |
 | **Move & restyle** | Drag marks, restyle them, undo / redo, duplicate, delete. |
 | **Lens** | A circular magnifier under the pointer. Scroll changes size; Settings sets zoom (2×–10×). |
@@ -90,10 +90,12 @@
 | Mode | Behaviour |
 |------|-----------|
 | **Area** | Freeze, then drag a region and mark it up. |
-| **Window** | Freeze, then select a window rectangle. |
+| **Window** | Point at a window, click it, then mark up the cropped frame. A Wayland screenshot permission is requested only when needed. |
 | **Screen** | Freeze the whole display and mark it up. |
 
-A delay (1–10 seconds) can wait for menus and hover states. The first time on GNOME, the session may ask for screenshot permission — that is not the GNOME capture UI.
+A delay (1–10 seconds) can wait for menus and hover states. Window capture hides
+Lamha, takes a silent Wayland screenshot, and performs the cursor-based window
+selection itself.
 
 Captures land in `$XDG_DATA_HOME/lamha/captures` (usually `~/.local/share/lamha/captures`).
 
@@ -133,7 +135,7 @@ On GNOME, bind keys in Settings → Keyboard, or open **Shortcuts** in Lamha. Pl
 
 ### AppImage
 
-Needs Go, GTK4 development files, `pkg-config`, and `curl`:
+Needs Go, GTK4 and PipeWire development files, `pkg-config`, and `curl`:
 
 ```bash
 make appimage
@@ -145,7 +147,7 @@ The script pulls [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and w
 
 ## Develop
 
-**Requirements:** Go `1.26` · GTK4 · `pkg-config`
+**Requirements:** Go `1.26` · GTK4 · PipeWire (`libpipewire-0.3`) · `pkg-config`
 
 On NixOS (or with Nix installed):
 
@@ -166,6 +168,17 @@ Capture without opening the window first (forwarded to a running instance):
 lamha --capture=area
 lamha --capture=window
 lamha --capture=screen
+```
+
+The standalone portal/PipeWire example writes the selected frame to
+`window_capture.png` (or a path supplied as its first argument):
+
+It uses the portal's strict WINDOW-only (`types=2`) picker, which is useful
+when a compositor-native selection dialog is preferred over Lamha's cursor
+overlay.
+
+```bash
+go run ./cmd/window-capture
 ```
 
 ```bash
@@ -190,6 +203,7 @@ Actions tests, builds the binary and AppImage, and attaches them to the GitHub R
 
 - **UI** — GTK4 (gotk4), overlay + editor, Arabic via `internal/i18n`
 - **Grab** — GNOME Shell D-Bus → gnome-screenshot → KWin → Spectacle → silent portal
+- **Window selection** — silent Wayland screenshot → AT-SPI window geometry → cursor hit-test → cropped frame
 - **Markup** — `internal/annotate` document (undo, hit-test, raster cache)
 - **Tray** — StatusNotifierItem + DBusMenu
 - **Prefs / keys** — `~/.config/lamha/`
@@ -202,6 +216,16 @@ Silent grab (GNOME Shell / KWin / Spectacle)
 Lamha overlay (select + markup)
         ↓
 preview / clipboard / local history
+
+Window capture instead follows:
+
+Tray / CLI / desktop actions
+        ↓
+Silent Wayland screenshot (portal fallback)
+        ↓
+AT-SPI window geometry
+        ↓
+Lamha overlay (cursor window hit-test + markup)
 ```
 
 This is a solid capture foundation, not a claim to ShareX’s full set. Useful next steps are upload destinations and history search.

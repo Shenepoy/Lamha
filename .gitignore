@@ -2,6 +2,7 @@
 /dist/
 .ci-gtk/
 *.AppImage
+window_capture.png
 result
 result-*
 .direnv/

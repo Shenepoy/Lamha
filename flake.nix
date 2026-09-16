@@ -12,6 +12,11 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
+            shellHook = ''
+              # libspa's pkg-config file includes compiler flags that cgo's
+              # conservative default allow-list rejects.
+              export CGO_CFLAGS_ALLOW="-fno-strict-overflow|-fno-strict-aliasing"
+            '';
             packages = [
               pkgs.go
               pkgs.gopls
@@ -21,6 +26,7 @@
               pkgs.librsvg
               pkgs.gobject-introspection
               pkgs.pkg-config
+              pkgs.pipewire
               pkgs.gnome-screenshot
               pkgs.noto-fonts
               pkgs.fontconfig

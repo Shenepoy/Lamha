@@ -20,16 +20,18 @@ type pickerFrame struct {
 	bounds image.Rectangle
 }
 
-// StartWindowPick freezes the desktop, then lets the user click a window without activating it.
+// StartWindowPick starts Lamha's cursor-based window picker. A silent Wayland
+// screenshot supplies the monitor pixels, while AT-SPI metadata drives the
+// pointer hit-test locally; no GNOME window-list picker is shown.
 func (w *Window) StartWindowPick() {
+	w.StartCapture(CaptureWindow)
 }
 
 func (w *Window) startWindowCapture(ctx context.Context, delay time.Duration, mon image.Rectangle) {
 	if w.captureTrace == nil {
 		w.captureTrace = newCaptureTrace()
 	}
-	w.captureTrace.log("window", "hide then grab monitor=%v", !mon.Empty())
-	w.hideForCapture()
+	w.captureTrace.log("window", "request cursor picker monitor=%v", !mon.Empty())
 
 	if delay > 0 {
 		timer := time.NewTimer(delay)
@@ -43,30 +45,57 @@ func (w *Window) startWindowCapture(ctx context.Context, delay time.Duration, mo
 		timer.Stop()
 	}
 
+	// Query window geometry while the desktop is still visible. Wayland does
+	// not expose a universal "window under pointer" API, so AT-SPI supplies
+	// screen-space rectangles for the overlay's local hit-test.
 	frames, listErr := grab.ListWindows(ctx)
 	if listErr != nil {
-		log.Printf("window list: %v", listErr)
+		// Keep a non-nil empty slice so a failed metadata backend cannot make the
+		// full monitor look like an already-selected window.
+		frames = []grab.WindowFrame{}
+		w.captureTrace.log("window", "window metadata unavailable: %v", listErr)
 	} else {
-		log.Printf("window list: %d frames", len(frames))
+		w.captureTrace.log("window", "window metadata frames=%d", len(frames))
 	}
 
+	// Hide Lamha before taking the monitor shot so the app window is never part
+	// of its own capture. The normal screenshot path already handles the
+	// compositor/portal fallback and restores the main window after the overlay.
+	if w.captureWindowPlan.hideBeforeGrab {
+		w.hideForCursorCapture()
+	}
+	w.captureTrace.log("window", "grab full monitor via silent Wayland screenshot")
 	staging, err := w.grabSilent(ctx)
 	if err != nil {
 		w.captureFailed(err)
 		return
 	}
 	if size, sizeErr := grab.PNGSize(staging); sizeErr == nil {
-		log.Printf("window grab size=%dx%d", size.X, size.Y)
+		w.captureTrace.log("window", "monitor frame saved staging=%s size=%dx%d", staging, size.X, size.Y)
 	}
 
 	glib.IdleAdd(func() {
 		w.setBusy(false, "")
 		log.Printf("opening capture overlay")
+		// The screenshot is a complete monitor. The overlay highlights the window
+		// under the cursor and crops it on a single click.
 		w.openCaptureOverlayOn(CaptureWindow, staging, frames, mon)
 	})
 }
 
+// hideForCursorCapture uses a shorter settle period than the regular screen
+// capture. The window list is collected before hiding, and 80 ms is enough for
+// GNOME to commit the unmap while avoiding an unnecessary pause before the
+// silent screenshot portal starts.
+func (w *Window) hideForCursorCapture() {
+	w.hideForCaptureSettled(80 * time.Millisecond)
+}
+
 func (w *Window) hideForCapture() {
+	w.hideForCaptureSettled(200 * time.Millisecond)
+}
+
+func (w *Window) hideForCaptureSettled(settle time.Duration) {
 	done := make(chan struct{})
 	glib.IdleAdd(func() {
 		if w.overlay != nil {
@@ -78,7 +107,7 @@ func (w *Window) hideForCapture() {
 		close(done)
 	})
 	<-done
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(settle)
 }
 
 func (w *Window) grabSilent(ctx context.Context) (string, error) {
@@ -201,7 +230,6 @@ func (w *Window) windowMapped() bool {
 		return false
 	}
 }
-
 
 func mapPickerFrames(frames []grab.WindowFrame, mon image.Rectangle) []pickerFrame {
 	out := make([]pickerFrame, 0, len(frames))
