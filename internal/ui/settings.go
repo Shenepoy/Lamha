@@ -22,6 +22,13 @@ import (
 
 var prefsCSSOnce sync.Once
 
+var saveFormatChoices = []struct{ value, label string }{
+	{prefs.SaveFormatPNG, "PNG (lossless)"},
+	{prefs.SaveFormatJPEG, "JPEG (smaller files)"},
+	{prefs.SaveFormatJXL, "JPEG XL (lossless)"},
+	{prefs.SaveFormatAVIF, "AVIF (smaller files)"},
+}
+
 func ensurePrefsCSS() {
 	prefsCSSOnce.Do(func() {
 		provider := gtk.NewCSSProvider()
@@ -343,6 +350,25 @@ func (w *Window) buildSettingsBody() *gtk.Box {
 	saveActions.Append(resetDir)
 	saveActions.Append(choose)
 	captureCard.Append(prefsRow(i18n.T("Save location"), displaySaveDirectory(savePath), saveActions))
+	formatIndex := uint(0)
+	formatLabels := make([]string, len(saveFormatChoices))
+	for i, choice := range saveFormatChoices {
+		formatLabels[i] = i18n.T(choice.label)
+		if prefs.Current().SaveFormat() == choice.value {
+			formatIndex = uint(i)
+		}
+	}
+	format := prefsDropDown(formatLabels, formatIndex)
+	format.Connect("notify::selected", func() {
+		index := format.Selected()
+		if index >= uint(len(saveFormatChoices)) {
+			return
+		}
+		if err := prefs.Current().SetSaveFormat(saveFormatChoices[index].value); err != nil {
+			w.status.SetText(i18n.Tf("Could not save settings: %v", err))
+		}
+	})
+	captureCard.Append(prefsRow(i18n.T("File format"), i18n.T("Format for new captures. PNG and JPEG XL are lossless; JPEG and AVIF use lossy compression."), format))
 
 	keysRow := prefsActionRow(i18n.T("Keyboard shortcuts"), i18n.T("Edit capture and markup keyboard shortcuts"), w.openShortcutSettings)
 	captureCard.Append(keysRow)

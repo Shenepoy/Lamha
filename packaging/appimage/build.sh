@@ -67,12 +67,16 @@ mkdir -p \
 stamp_desktop() {
   local dest="$1"
   cp "$root/data/io.github.lamha.Lamha.desktop" "$dest"
+  sed -i "s/Lamha-\*x86_64/Lamha-*${arch}/g" "$dest"
   if ! grep -q '^X-AppImage-Version=' "$dest"; then
     printf '\nX-AppImage-Version=%s\n' "$version" >> "$dest"
   fi
 }
 
 cp "$root/bin/lamha" "$appdir/usr/bin/lamha"
+mkdir -p "$appdir/usr/share/licenses/lamha-fonts"
+cp "$root/internal/typography/fonts/OFL.txt" "$root/internal/typography/fonts/SOURCE" \
+  "$appdir/usr/share/licenses/lamha-fonts/"
 is_elf() {
   [[ -f "$1" ]] || return 1
   [[ "$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d '[:space:]')" == "7f454c46" ]]
@@ -104,6 +108,8 @@ fi
 stamp_desktop "$appdir/usr/share/applications/io.github.lamha.Lamha.desktop"
 stamp_desktop "$appdir/io.github.lamha.Lamha.desktop"
 cp "$root/data/io.github.lamha.Lamha.metainfo.xml" "$appdir/usr/share/metainfo/io.github.lamha.Lamha.metainfo.xml"
+sed -i "s/Lamha-\*x86_64/Lamha-*${arch}/g" \
+  "$appdir/usr/share/metainfo/io.github.lamha.Lamha.metainfo.xml"
 cp "$root/data/icons/hicolor/scalable/apps/io.github.lamha.Lamha.svg" \
   "$appdir/usr/share/icons/hicolor/scalable/apps/io.github.lamha.Lamha.svg"
 cp "$root/data/icons/hicolor/scalable/apps/io.github.lamha.Lamha.svg" \
@@ -141,7 +147,7 @@ fi
 
 export APPIMAGE_EXTRACT_AND_RUN=1
 export DEPLOY_GTK_VERSION=4
-export UPDATE_INFORMATION="gh-releases-zsync|Zyzto|Lamha|latest|Lamha-*x86_64.AppImage.zsync"
+export UPDATE_INFORMATION="gh-releases-zsync|Zyzto|Lamha|latest|Lamha-*${arch}.AppImage.zsync"
 export LDAI_UPDATE_INFORMATION="$UPDATE_INFORMATION"
 export PATH="$(dirname "$plugin"):$PATH"
 

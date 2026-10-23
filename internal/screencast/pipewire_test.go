@@ -2,7 +2,12 @@
 
 package screencast
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"syscall"
+	"testing"
+)
 
 func TestImageFromBGRxFrame(t *testing.T) {
 	image, err := imageFromFrame(rawFrame{
@@ -39,5 +44,35 @@ func TestImageFromRGBAHonorsStride(t *testing.T) {
 func TestImageFromFrameRejectsTruncatedData(t *testing.T) {
 	if _, err := imageFromFrame(rawFrame{data: make([]byte, 3), width: 1, height: 1, stride: 4, format: 3}); err == nil {
 		t.Fatal("imageFromFrame() accepted truncated data")
+	}
+}
+
+func TestImageFromFrameRejectsOverflow(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	for _, frame := range []rawFrame{
+		{width: maxInt/4 + 1, height: 1, stride: 4, format: 3},
+		{width: 1, height: maxInt/4 + 2, stride: 4, format: 3},
+	} {
+		if _, err := imageFromFrame(frame); err == nil {
+			t.Error("accepted overflowing frame dimensions")
+		}
+	}
+}
+
+func TestCancelledCaptureClosesRemote(t *testing.T) {
+	fds := []int{0, 0}
+	if err := syscall.Pipe(fds); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fds[1])
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := capturePipeWireFrame(ctx, fds[0], 1); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(fds[0], &stat); !errors.Is(err, syscall.EBADF) {
+		syscall.Close(fds[0])
+		t.Fatalf("remote descriptor left open: %v", err)
 	}
 }

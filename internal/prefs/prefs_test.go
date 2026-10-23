@@ -1,12 +1,87 @@
 package prefs
 
 import (
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
+func TestSaveFormatPersistence(t *testing.T) {
+	store := &Store{current: defaults(), path: filepath.Join(t.TempDir(), "settings.json")}
+	if store.SaveFormat() != SaveFormatPNG {
+		t.Fatal("default format must be PNG")
+	}
+	if err := store.SetSaveFormat("JPG"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw settingsFile
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	loaded := &Store{current: settingsFromFile(raw)}
+	if loaded.SaveFormat() != SaveFormatJPEG {
+		t.Fatal("JPEG format was not persisted")
+	}
+	if settingsFromFile(settingsFile{}).SaveFormat != SaveFormatPNG || NormalizeSaveFormat("unsupported") != SaveFormatPNG {
+		t.Fatal("old or invalid preferences must use PNG")
+	}
+}
+
+func TestConcurrentUpdatesPersistLatestSettings(t *testing.T) {
+	store := &Store{current: defaults(), path: filepath.Join(t.TempDir(), "settings.json")}
+	var workers sync.WaitGroup
+	for i := range 20 {
+		workers.Go(func() {
+			if err := store.SetMagnifierZoom(float64(i%8 + 2)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	workers.Wait()
+	data, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted Settings
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.MagnifierZoom != store.MagnifierZoom() {
+		t.Fatal("lost latest magnifier setting")
+	}
+}
+
+func TestModernSaveFormatPersistence(t *testing.T) {
+	for _, format := range []string{SaveFormatJXL, SaveFormatAVIF} {
+		store := &Store{current: defaults(), path: filepath.Join(t.TempDir(), "settings.json")}
+		if err := store.SetSaveFormat(format); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(store.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw settingsFile
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if settingsFromFile(raw).SaveFormat != format {
+			t.Fatalf("%s did not survive reload", format)
+		}
+	}
+}
+
 func TestClampZoom(t *testing.T) {
+	if got := ClampZoom(math.NaN()); got != DefaultMagnifierZoom {
+		t.Fatalf("ClampZoom(NaN) = %v", got)
+	}
 	if ClampZoom(0) != DefaultMagnifierZoom {
 		t.Fatalf("ClampZoom(0) = %v", ClampZoom(0))
 	}

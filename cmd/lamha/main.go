@@ -22,6 +22,7 @@ import (
 	"github.com/lamha-app/lamha/internal/keys"
 	"github.com/lamha-app/lamha/internal/portal"
 	"github.com/lamha-app/lamha/internal/prefs"
+	"github.com/lamha-app/lamha/internal/typography"
 	"github.com/lamha-app/lamha/internal/ui"
 	"github.com/lamha-app/lamha/internal/version"
 )
@@ -71,6 +72,8 @@ func run() (exitCode int) {
 	log.Printf("starting pid=%d", os.Getpid())
 	keys.Load()
 	prefs.Load()
+	typography.Ensure()
+	defer typography.Cleanup()
 	i18n.SetLanguage(prefs.Current().Language())
 	if err := brand.Install(); err != nil {
 		log.Printf("could not install app icon: %v", err)

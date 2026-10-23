@@ -6,7 +6,6 @@ import (
 	"image"
 	"image/png"
 	"log"
-	"mime"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +32,16 @@ func copyCapturedImage(img image.Image) error {
 
 // copyImageFileForCapture runs on the GTK thread with a focused app window.
 func copyImageFileForCapture(path string) error {
+	// Use PNG on the clipboard for compatibility with applications that
+	// cannot paste JPEG XL or AVIF, while retaining the selected file format.
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jxl", ".avif":
+		pixels, err := decodeCapturePixels(path)
+		if err != nil {
+			return fmt.Errorf("decode image for clipboard: %w", err)
+		}
+		return copyCapturedImage(pixels)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read image for clipboard: %w", err)
@@ -40,7 +49,7 @@ func copyImageFileForCapture(path string) error {
 	if len(data) == 0 {
 		return fmt.Errorf("image for clipboard is empty")
 	}
-	return copyClipboardBytes(data, imageClipboardMIME(path))
+	return copyClipboardBytes(data, imageClipboardMIME(path, data))
 }
 
 func copyText(text string) error {
@@ -53,13 +62,6 @@ func copyText(text string) error {
 	}
 	display.Clipboard().SetText(text)
 	return nil
-}
-
-func imageClipboardMIME(path string) string {
-	if mimeType := mime.TypeByExtension(filepath.Ext(path)); strings.HasPrefix(mimeType, "image/") {
-		return mimeType
-	}
-	return "image/png"
 }
 
 func copyClipboardBytes(data []byte, mimeType string) error {

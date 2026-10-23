@@ -47,10 +47,10 @@ func applyLocked() {
 func SetLanguage(code string) {
 	mu.Lock()
 	defer mu.Unlock()
-	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "ar", "ar_sa", "arabic":
+	switch baseLanguage(code) {
+	case "ar", "arabic":
 		override = "ar"
-	case "en", "en_us", "english":
+	case "en", "english":
 		override = "en"
 	default:
 		override = ""
@@ -129,6 +129,13 @@ func usableLocale(value string) bool {
 }
 
 func languageIsArabic(tag string) bool {
-	lang := strings.ToLower(strings.SplitN(strings.SplitN(tag, ".", 2)[0], "@", 2)[0])
-	return lang == "ar" || strings.HasPrefix(lang, "ar_")
+	return baseLanguage(tag) == "ar"
+}
+
+func baseLanguage(tag string) string {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	if index := strings.IndexAny(tag, "_- .@"); index >= 0 {
+		tag = tag[:index]
+	}
+	return tag
 }

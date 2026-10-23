@@ -20,6 +20,7 @@ import (
 
 type captureOverlay struct {
 	parent        *Window
+	restoreMain   bool
 	window        *gtk.Window
 	canvas        *gtk.DrawingArea
 	status        *gtk.Label
@@ -67,6 +68,7 @@ type captureOverlay struct {
 	savedTitle    string
 	wasMaximized  bool
 	keysCtl       *gtk.EventControllerKey
+	scrollCtl     *gtk.EventControllerScroll
 	trace         *captureTrace
 	loggedDraw    bool
 	stepPop       *stepNumberPop
@@ -78,10 +80,6 @@ func (w *Window) openCaptureOverlay(mode CaptureMode, staging string, frames []g
 }
 
 func (w *Window) openCaptureOverlayOn(mode CaptureMode, staging string, frames []grab.WindowFrame, mon image.Rectangle) {
-	if w.overlay != nil {
-		w.overlay.close(false)
-	}
-
 	doc, err := annotate.Open(staging)
 	if err != nil {
 		os.Remove(staging)
@@ -91,6 +89,7 @@ func (w *Window) openCaptureOverlayOn(mode CaptureMode, staging string, frames [
 
 	ov := &captureOverlay{
 		parent:        w,
+		restoreMain:   w.captureWindowPlan.restoreMain,
 		doc:           doc,
 		staging:       staging,
 		mode:          mode,
@@ -126,7 +125,8 @@ func (w *Window) openCaptureOverlayOn(mode CaptureMode, staging string, frames [
 	w.parkTransientWindows()
 	ov.build()
 	ov.refreshSurface()
-	w.overlay = ov
+	w.pushOverlay(ov)
+	ov.trace.log("stack", "depth=%d", len(w.overlays))
 	ov.trace.log("overlay", "surface ready borrowed=%v", ov.borrowed)
 
 	width, height, monitor := displayBounds(w.window)
@@ -169,24 +169,12 @@ func (o *captureOverlay) build() {
 	}
 	o.window.AddCSSClass("lamha-capture")
 
-	keysCtl := gtk.NewEventControllerKey()
-	o.keysCtl = keysCtl
-	keysCtl.SetPropagationPhase(gtk.PhaseCapture)
-	keysCtl.SetPropagationLimit(gtk.LimitNone)
-	keysCtl.ConnectKeyPressed(func(keyval, keycode uint, state gdk.ModifierType) bool {
-		if o.text.active() {
-			if keyval == gdk.KEY_Escape {
-				o.text.cancel()
-				o.refreshSurface()
-				o.status.SetText(o.hint())
-				o.canvas.QueueDraw()
-				return true
-			}
-			return false
+	o.bindKeys()
+	o.scrollCtl = bindStrokeScroll(&o.window.Widget, func() float64 { return o.width }, func(width float64) {
+		if o.isTop() {
+			o.setWidth(width)
 		}
-		return handleAnnotateKey(keyval, state, o.keyActions())
 	})
-	o.window.AddController(keysCtl)
 
 	o.canvas = gtk.NewDrawingArea()
 	o.canvas.AddCSSClass("lamha-capture-canvas")
@@ -210,6 +198,9 @@ func (o *captureOverlay) build() {
 			}
 		}
 		o.updateLens()
+		if toolCursorDiameter(o.tool, o.width) > 0 {
+			o.canvas.QueueDraw()
+		}
 		o.updateSelectionCursor()
 	}, func() {
 		o.cursorIn = false
@@ -218,6 +209,9 @@ func (o *captureOverlay) build() {
 			o.canvas.QueueDraw()
 		}
 		o.updateLens()
+		if toolCursorDiameter(o.tool, o.width) > 0 {
+			o.canvas.QueueDraw()
+		}
 		o.updateSelectionCursor()
 	})
 
@@ -231,6 +225,8 @@ func (o *captureOverlay) build() {
 	o.buildChrome()
 	o.canvas.ConnectResize(func(width, height int) {
 		o.trace.log("resize", "canvas=%dx%d", width, height)
+		size := o.doc.Size()
+		o.text.relayout(annotate.Fit(size.X, size.Y, width, height))
 		if o.dock != nil {
 			o.dock.relayout(width, height)
 		}
@@ -381,6 +377,42 @@ func (o *captureOverlay) hint() string {
 	return withKey(i18n.T("Click a mark to edit it."), keys.Delete) + " " + i18n.T("Double-click text to edit.") + " " + withKey(i18n.T("Undo"), keys.Undo) + ". " + withKey(i18n.T("Save"), keys.Confirm) + "."
 }
 
+func (o *captureOverlay) keyPressed(keyval uint, state gdk.ModifierType) bool {
+	if !o.isTop() {
+		return false
+	}
+	if o.text.active() {
+		if sameKey(keyval, gdk.KEY_Return) {
+			return o.handleKey(keyval, state)
+		}
+		if keyval == gdk.KEY_Escape {
+			if o.parent != nil {
+				o.parent.captureActionHeld = true
+			}
+			o.cancelTyping()
+			o.status.SetText(o.hint())
+			o.canvas.QueueDraw()
+			return true
+		}
+		return false
+	}
+	return o.handleKey(keyval, state)
+}
+
+func (o *captureOverlay) bindKeys() {
+	keysCtl := gtk.NewEventControllerKey()
+	o.keysCtl = keysCtl
+	keysCtl.SetPropagationPhase(gtk.PhaseCapture)
+	keysCtl.SetPropagationLimit(gtk.LimitNone)
+	keysCtl.ConnectKeyPressed(func(keyval, keycode uint, state gdk.ModifierType) bool {
+		return o.keyPressed(keyval, state)
+	})
+	keysCtl.ConnectKeyReleased(func(_ uint, _ uint, _ gdk.ModifierType) {
+		o.parent.captureActionHeld = false
+	})
+	o.window.AddController(keysCtl)
+}
+
 func (o *captureOverlay) bindGestures() {
 	right := gtk.NewGestureClick()
 	right.SetButton(gdk.BUTTON_SECONDARY)
@@ -392,13 +424,29 @@ func (o *captureOverlay) bindGestures() {
 
 	click := gtk.NewGestureClick()
 	click.SetButton(gdk.BUTTON_PRIMARY)
+	commitTextOnRelease := false
+	var textPointer textPointer
 	click.ConnectPressed(func(nPress int, x, y float64) {
+		commitTextOnRelease = o.text.active()
+		if commitTextOnRelease {
+			return
+		}
 		if nPress >= 2 && o.beginTextEdit(o.view.ToImage(x, y)) {
 			click.SetState(gtk.EventSequenceClaimed)
 		}
 	})
 	click.ConnectReleased(func(nPress int, x, y float64) {
-		if nPress < 1 || o.text.active() {
+		if nPress < 1 {
+			return
+		}
+		if o.text.active() {
+			// A click on the canvas finishes typing. The release of the
+			// double-click that opened editing must leave the input open.
+			if commitTextOnRelease {
+				o.commitTyping()
+				o.canvas.QueueDraw()
+				o.status.SetText(o.hint())
+			}
 			return
 		}
 		point := o.view.ToImage(x, y)
@@ -429,6 +477,13 @@ func (o *captureOverlay) bindGestures() {
 			return
 		}
 		if o.tool == annotate.ToolText {
+			if textPointer.dragged {
+				return
+			}
+			o.justDragged = false
+			if o.beginTextEdit(point) {
+				return
+			}
 			o.commitTyping()
 			o.text.begin(o.host, o.view, point, o.color, o.width, func() {
 				o.commitTyping()
@@ -436,7 +491,7 @@ func (o *captureOverlay) bindGestures() {
 				o.canvas.QueueDraw()
 				o.status.SetText(o.hint())
 			})
-			o.status.SetText(i18n.T("Type, then Enter to place. Escape cancels."))
+			o.status.SetText(i18n.T("Type, then Enter to capture. Escape cancels."))
 			o.updateLens()
 			o.canvas.QueueDraw()
 			return
@@ -466,6 +521,14 @@ func (o *captureOverlay) bindGestures() {
 			return
 		}
 		start := o.view.ToImage(startX, startY)
+		textPointer.begin(o.doc, o.tool, start)
+		if o.tool == annotate.ToolText {
+			if textPointer.hit >= 0 {
+				o.selected = textPointer.hit
+				o.moveLast = start
+			}
+			return
+		}
 		o.hideStepPop()
 		if o.tool == annotate.ToolSelect || o.tool == annotate.ToolMove {
 			if hit := o.doc.Hit(start); hit >= 0 {
@@ -542,11 +605,19 @@ func (o *captureOverlay) bindGestures() {
 		o.canvas.QueueDraw()
 	})
 	drag.ConnectDragUpdate(func(offsetX, offsetY float64) {
+		if o.text.active() {
+			return
+		}
 		startX, startY, ok := drag.StartPoint()
 		if !ok {
 			return
 		}
 		point := o.view.ToImage(startX+offsetX, startY+offsetY)
+		if o.tool == annotate.ToolText && textPointer.update(offsetX, offsetY) && !o.moving {
+			o.moving = true
+			o.beginLiveMove()
+			o.canvas.SetCursorFromName("grabbing")
+		}
 		if o.moving && o.selected >= 0 {
 			o.doc.Move(o.selected, point.X-o.moveLast.X, point.Y-o.moveLast.Y)
 			o.moveLast = point
@@ -581,7 +652,7 @@ func (o *captureOverlay) bindGestures() {
 	drag.ConnectDragEnd(func(offsetX, offsetY float64) {
 		if o.moving {
 			o.moving = false
-			o.justDragged = true
+			o.justDragged = o.tool != annotate.ToolText
 			o.refreshSurface()
 			o.maybeShowStepPop(o.selected)
 			o.canvas.SetCursorFromName(o.cursorName())
@@ -691,6 +762,9 @@ func (o *captureOverlay) draw(_ *gtk.DrawingArea, cr *cairo.Context, width, heig
 		drawDraft(cr, *o.draft)
 	}
 	cr.Restore()
+	if o.cursorIn && !o.moving && !o.text.active() {
+		drawToolCursor(cr, o.tool, o.width, o.view.Scale, o.cursorX, o.cursorY)
+	}
 }
 
 func (o *captureOverlay) canResizeSelection() bool {
@@ -825,10 +899,13 @@ func (o *captureOverlay) updateLens() {
 }
 
 func (o *captureOverlay) beginTextEdit(point annotate.Point) bool {
-	if o.tool != annotate.ToolMove && o.tool != annotate.ToolSelect {
+	if o.tool != annotate.ToolMove && o.tool != annotate.ToolSelect && o.tool != annotate.ToolText {
 		return false
 	}
 	hit := o.doc.Hit(point)
+	if o.tool == annotate.ToolText {
+		hit = textAt(o.doc, point)
+	}
 	stroke, ok := o.doc.Stroke(hit)
 	if !ok || stroke.Tool != annotate.ToolText {
 		return false
@@ -841,8 +918,7 @@ func (o *captureOverlay) beginTextEdit(point annotate.Point) bool {
 	o.color = stroke.Color
 	o.adoptStroke(stroke)
 	o.text.beginReplace(o.host, o.view, stroke, hit, func() {
-		o.selected = applyTextCommit(o.doc, &o.text)
-		o.refreshSurface()
+		o.commitTyping()
 		o.canvas.QueueDraw()
 		o.status.SetText(o.hint())
 	})
@@ -888,8 +964,9 @@ func (o *captureOverlay) setColorIndex(index int) {
 		o.colors.activate(index)
 	}
 	if o.text.active() {
-		o.text.draft.color = o.color
+		o.text.setStyle(o.color, o.width)
 		o.canvas.QueueDraw()
+		return
 	}
 	if stroke, ok := o.doc.Stroke(o.selected); ok {
 		stroke.Color = o.color
@@ -907,13 +984,21 @@ func (o *captureOverlay) adoptStroke(stroke annotate.Stroke) {
 func (o *captureOverlay) setWidth(width float64) {
 	width = clampStroke(width)
 	o.width = width
-	o.stroke.SetValue(width)
-	if o.text.active() {
-		o.text.draft.width = width
+	if o.canvas != nil {
 		o.canvas.QueueDraw()
 	}
+	o.stroke.SetValue(width)
+	if o.draft != nil {
+		o.draft.Width = width
+		o.canvas.QueueDraw()
+	}
+	if o.text.active() {
+		o.text.setStyle(o.color, width)
+		o.canvas.QueueDraw()
+		return
+	}
 	if stroke, ok := o.doc.Stroke(o.selected); ok {
-		stroke.Width = width
+		stroke = strokeWithWidth(stroke, width)
 		o.doc.Replace(o.selected, stroke)
 		o.refreshSurface()
 		o.canvas.QueueDraw()
@@ -938,8 +1023,7 @@ func (o *captureOverlay) keyActions() keyActions {
 		},
 		escape: func() bool {
 			if o.text.active() {
-				o.text.cancel()
-				o.refreshSurface()
+				o.cancelTyping()
 				o.status.SetText(o.hint())
 				o.canvas.QueueDraw()
 				return true
@@ -985,8 +1069,21 @@ func (o *captureOverlay) commitTyping() {
 	if !o.text.active() {
 		return
 	}
-	o.selected = applyTextCommit(o.doc, &o.text)
-	o.refreshSurface()
+	o.selected = commitTextEdit(o.doc, &o.text, func(selected int) {
+		o.selected = selected
+		o.refreshSurface()
+		o.canvas.QueueDraw()
+	})
+}
+
+func (o *captureOverlay) cancelTyping() {
+	if !o.text.active() {
+		return
+	}
+	o.text.finish(func() {
+		o.refreshSurface()
+		o.canvas.QueueDraw()
+	})
 }
 
 func (o *captureOverlay) deleteSelected() {
@@ -1060,9 +1157,13 @@ func (o *captureOverlay) hideStepPop() {
 }
 
 func (o *captureOverlay) confirm() {
+	if !o.isTop() || o.fading || o.selection.Empty() {
+		return
+	}
 	o.commitTyping()
 	rendered := o.doc.RenderRegion(o.selection)
 	copyOnSave := o.copyOnSave.Active()
+	format := prefs.Current().SaveFormat()
 	parent := o.parent
 	// Transfer the image while the overlay still has Wayland keyboard focus.
 	// The display/provider keeps it alive after the overlay closes.
@@ -1072,19 +1173,19 @@ func (o *captureOverlay) confirm() {
 	}
 	o.dismiss(func() {
 		parent.setBusy(true, i18n.T("Saving capture…"))
-		if parent.restoreAfterCapture {
+		if o.restoreMain && parent.overlay == nil {
 			parent.Present()
 		}
 	})
 
 	go func() {
-		saved, err := parent.store.SaveImage(rendered)
+		saved, err := parent.store.SaveImageAs(rendered, format)
 		glib.IdleAdd(func() {
 			parent.setBusy(false, "")
 			if err != nil {
 				message := i18n.Tf("Could not save: %s", err.Error())
 				parent.status.SetText(message)
-				if !parent.restoreAfterCapture {
+				if !o.restoreMain {
 					parent.Notify("Lamha", message)
 				}
 				return
@@ -1103,7 +1204,7 @@ func (o *captureOverlay) confirm() {
 				}
 				parent.status.SetText(message)
 			}
-			if !parent.restoreAfterCapture {
+			if !o.restoreMain {
 				parent.Notify("Lamha", message)
 			}
 		})
@@ -1114,7 +1215,7 @@ func (o *captureOverlay) close(cancelled bool) {
 	o.dismiss(func() {
 		if cancelled {
 			o.parent.status.SetText(i18n.T("Capture cancelled."))
-			if o.parent.restoreAfterCapture {
+			if o.restoreMain && o.parent.overlay == nil {
 				o.parent.Present()
 			}
 		}
@@ -1131,9 +1232,7 @@ func (o *captureOverlay) dismiss(after func()) {
 		o.lens.hide()
 	}
 	o.fading = true
-	if o.parent.overlay == o {
-		o.parent.overlay = nil
-	}
+	o.parent.removeOverlay(o)
 	if o.staging != "" {
 		os.Remove(o.staging)
 		o.staging = ""
@@ -1150,12 +1249,16 @@ func (o *captureOverlay) dismiss(after func()) {
 	if after != nil {
 		after()
 	}
-	if o.parent != nil {
-		o.parent.restoreParkedWindows()
+	if o.parent != nil && o.parent.overlay != nil {
+		o.parent.overlay.window.Present()
 	}
 }
 
 func (o *captureOverlay) releaseWindow(win *gtk.Window) {
+	if o.scrollCtl != nil {
+		win.RemoveController(o.scrollCtl)
+		o.scrollCtl = nil
+	}
 	if o.keysCtl != nil {
 		win.RemoveController(o.keysCtl)
 		o.keysCtl = nil
@@ -1177,7 +1280,7 @@ func (o *captureOverlay) releaseWindow(win *gtk.Window) {
 		if o.savedChild != nil {
 			win.SetChild(o.savedChild)
 		}
-		if o.parent != nil && !o.parent.restoreAfterCapture {
+		if o.parent != nil && !o.restoreMain {
 			win.SetVisible(false)
 		}
 		return

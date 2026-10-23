@@ -98,21 +98,6 @@ func (w *Window) openEditor(path string) {
 	w.editor = ed
 }
 
-func (e *editor) park() {
-	if e == nil || e.window == nil {
-		return
-	}
-	e.hideStepPop()
-	e.window.SetVisible(false)
-}
-
-func (e *editor) unpark() {
-	if e == nil || e.window == nil {
-		return
-	}
-	e.window.Present()
-}
-
 func (e *editor) build() {
 	if app := e.parent.window.Application(); app != nil {
 		win := gtk.NewApplicationWindow(app)
@@ -144,8 +129,7 @@ func (e *editor) build() {
 	keysCtl.ConnectKeyPressed(func(keyval, keycode uint, state gdk.ModifierType) bool {
 		if e.text.active() {
 			if keyval == gdk.KEY_Escape {
-				e.text.cancel()
-				e.refreshSurface()
+				e.cancelTyping()
 				e.status.SetText(editorHint())
 				e.canvas.QueueDraw()
 				return true
@@ -155,6 +139,7 @@ func (e *editor) build() {
 		return handleAnnotateKey(keyval, state, e.keyActions())
 	})
 	e.window.AddController(keysCtl)
+	bindStrokeScroll(&e.window.Widget, func() float64 { return e.width }, e.setWidth)
 
 	header := gtk.NewHeaderBar()
 	header.SetShowTitleButtons(true)
@@ -219,15 +204,25 @@ func (e *editor) build() {
 	e.canvas.SetFocusable(true)
 	e.canvas.SetCursorFromName(cursorForTool(e.tool))
 	e.canvas.SetDrawFunc(e.draw)
+	e.canvas.ConnectResize(func(width, height int) {
+		size := e.doc.Size()
+		e.text.relayout(annotate.Fit(size.X, size.Y, width, height))
+	})
 	e.stepPop = newStepNumberPop(e.nudgeStep)
 	e.bindGestures()
 	bindCursorTracking(e.canvas, func(x, y float64) {
 		e.cursorX, e.cursorY = x, y
 		e.cursorIn = true
 		e.updateLens()
+		if toolCursorDiameter(e.tool, e.width) > 0 {
+			e.canvas.QueueDraw()
+		}
 	}, func() {
 		e.cursorIn = false
 		e.updateLens()
+		if toolCursorDiameter(e.tool, e.width) > 0 {
+			e.canvas.QueueDraw()
+		}
 	})
 
 	e.host = gtk.NewOverlay()
@@ -276,13 +271,29 @@ func (e *editor) refreshChromeTheme() {
 func (e *editor) bindGestures() {
 	click := gtk.NewGestureClick()
 	click.SetButton(gdk.BUTTON_PRIMARY)
+	commitTextOnRelease := false
+	var textPointer textPointer
 	click.ConnectPressed(func(nPress int, x, y float64) {
+		commitTextOnRelease = e.text.active()
+		if commitTextOnRelease {
+			return
+		}
 		if nPress >= 2 && e.beginTextEdit(e.view.ToImage(x, y)) {
 			click.SetState(gtk.EventSequenceClaimed)
 		}
 	})
 	click.ConnectReleased(func(nPress int, x, y float64) {
-		if nPress < 1 || e.text.active() {
+		if nPress < 1 {
+			return
+		}
+		if e.text.active() {
+			// A click on the canvas finishes typing. The release of the
+			// double-click that opened editing must leave the input open.
+			if commitTextOnRelease {
+				e.commitTyping()
+				e.canvas.QueueDraw()
+				e.status.SetText(editorHint())
+			}
 			return
 		}
 		point := e.view.ToImage(x, y)
@@ -304,6 +315,13 @@ func (e *editor) bindGestures() {
 			return
 		}
 		if e.tool == annotate.ToolText {
+			if textPointer.dragged {
+				return
+			}
+			e.justDragged = false
+			if e.beginTextEdit(point) {
+				return
+			}
 			e.commitTyping()
 			e.text.begin(e.host, e.view, point, e.color, e.width, func() {
 				e.commitTyping()
@@ -341,6 +359,14 @@ func (e *editor) bindGestures() {
 			return
 		}
 		start := e.view.ToImage(startX, startY)
+		textPointer.begin(e.doc, e.tool, start)
+		if e.tool == annotate.ToolText {
+			if textPointer.hit >= 0 {
+				e.selected = textPointer.hit
+				e.moveLast = start
+			}
+			return
+		}
 		e.hideStepPop()
 		if e.tool == annotate.ToolSelect || e.tool == annotate.ToolMove {
 			if hit := e.doc.Hit(start); hit >= 0 {
@@ -385,11 +411,19 @@ func (e *editor) bindGestures() {
 		e.canvas.QueueDraw()
 	})
 	drag.ConnectDragUpdate(func(offsetX, offsetY float64) {
+		if e.text.active() {
+			return
+		}
 		startX, startY, ok := drag.StartPoint()
 		if !ok {
 			return
 		}
 		point := e.view.ToImage(startX+offsetX, startY+offsetY)
+		if e.tool == annotate.ToolText && textPointer.update(offsetX, offsetY) && !e.moving {
+			e.moving = true
+			e.beginLiveMove()
+			e.canvas.SetCursorFromName("grabbing")
+		}
 		if e.moving && e.selected >= 0 {
 			e.doc.Move(e.selected, point.X-e.moveLast.X, point.Y-e.moveLast.Y)
 			e.moveLast = point
@@ -409,7 +443,7 @@ func (e *editor) bindGestures() {
 	drag.ConnectDragEnd(func(offsetX, offsetY float64) {
 		if e.moving {
 			e.moving = false
-			e.justDragged = true
+			e.justDragged = e.tool != annotate.ToolText
 			e.refreshSurface()
 			e.maybeShowStepPop(e.selected)
 			e.canvas.SetCursorFromName(cursorForTool(e.tool))
@@ -459,6 +493,9 @@ func (e *editor) draw(_ *gtk.DrawingArea, cr *cairo.Context, width, height int) 
 		drawDraft(cr, *e.draft)
 	}
 	cr.Restore()
+	if e.cursorIn && !e.moving && !e.text.active() {
+		drawToolCursor(cr, e.tool, e.width, e.view.Scale, e.cursorX, e.cursorY)
+	}
 }
 
 func drawDraft(cr *cairo.Context, stroke annotate.Stroke) {
@@ -470,19 +507,15 @@ func drawDraft(cr *cairo.Context, stroke annotate.Stroke) {
 	switch stroke.Tool {
 	case annotate.ToolPen, annotate.ToolMagicErase:
 		if stroke.Tool == annotate.ToolMagicErase {
+			width = math.Max(width, 8)
 			cr.SetSourceRGBA(0.85, 0.2, 0.35, 0.4)
 		} else {
 			cr.SetSourceRGB(r, g, b)
 		}
-		drawSmoothPath(cr, stroke.Points, width)
+		annotate.PaintPenPath(cr, stroke.Points, width)
 	case annotate.ToolArrow:
 		cr.SetSourceRGB(r, g, b)
-		cr.SetLineWidth(width)
-		cr.SetLineCap(cairo.LineCapRound)
-		cr.MoveTo(stroke.X1, stroke.Y1)
-		cr.LineTo(stroke.X2, stroke.Y2)
-		cr.Stroke()
-		drawArrowHead(cr, stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, width)
+		annotate.PaintArrow(cr, stroke.X1, stroke.Y1, stroke.X2, stroke.Y2, width)
 	case annotate.ToolEllipse:
 		x, y, w, h := draftRect(stroke)
 		cr.SetSourceRGB(r, g, b)
@@ -552,16 +585,6 @@ func drawEllipsePath(cr *cairo.Context, x, y, w, h float64) {
 	cr.Restore()
 }
 
-func drawArrowHead(cr *cairo.Context, x1, y1, x2, y2, width float64) {
-	angle := math.Atan2(y2-y1, x2-x1)
-	head := math.Max(width*4.2, 16)
-	cr.MoveTo(x2, y2)
-	cr.LineTo(x2+math.Cos(angle+math.Pi*0.82)*head, y2+math.Sin(angle+math.Pi*0.82)*head)
-	cr.LineTo(x2+math.Cos(angle-math.Pi*0.82)*head, y2+math.Sin(angle-math.Pi*0.82)*head)
-	cr.ClosePath()
-	cr.Fill()
-}
-
 func (e *editor) queueFrame() {
 	e.redraw.request(func() {
 		if e.canvas != nil {
@@ -612,10 +635,13 @@ func (e *editor) updateLens() {
 }
 
 func (e *editor) beginTextEdit(point annotate.Point) bool {
-	if e.tool != annotate.ToolMove && e.tool != annotate.ToolSelect {
+	if e.tool != annotate.ToolMove && e.tool != annotate.ToolSelect && e.tool != annotate.ToolText {
 		return false
 	}
 	hit := e.doc.Hit(point)
+	if e.tool == annotate.ToolText {
+		hit = textAt(e.doc, point)
+	}
 	stroke, ok := e.doc.Stroke(hit)
 	if !ok || stroke.Tool != annotate.ToolText {
 		return false
@@ -628,8 +654,7 @@ func (e *editor) beginTextEdit(point annotate.Point) bool {
 	e.color = stroke.Color
 	e.adoptStroke(stroke)
 	e.text.beginReplace(e.host, e.view, stroke, hit, func() {
-		e.selected = applyTextCommit(e.doc, &e.text)
-		e.refreshSurface()
+		e.commitTyping()
 		e.canvas.QueueDraw()
 		e.status.SetText(editorHint())
 	})
@@ -675,8 +700,9 @@ func (e *editor) setColorIndex(index int) {
 		e.colors.activate(index)
 	}
 	if e.text.active() {
-		e.text.draft.color = e.color
+		e.text.setStyle(e.color, e.width)
 		e.canvas.QueueDraw()
+		return
 	}
 	if stroke, ok := e.doc.Stroke(e.selected); ok {
 		stroke.Color = e.color
@@ -694,13 +720,21 @@ func (e *editor) adoptStroke(stroke annotate.Stroke) {
 func (e *editor) setWidth(width float64) {
 	width = clampStroke(width)
 	e.width = width
-	e.stroke.SetValue(width)
-	if e.text.active() {
-		e.text.draft.width = width
+	if e.canvas != nil {
 		e.canvas.QueueDraw()
 	}
+	e.stroke.SetValue(width)
+	if e.draft != nil {
+		e.draft.Width = width
+		e.canvas.QueueDraw()
+	}
+	if e.text.active() {
+		e.text.setStyle(e.color, width)
+		e.canvas.QueueDraw()
+		return
+	}
 	if stroke, ok := e.doc.Stroke(e.selected); ok {
-		stroke.Width = width
+		stroke = strokeWithWidth(stroke, width)
 		e.doc.Replace(e.selected, stroke)
 		e.refreshSurface()
 		e.canvas.QueueDraw()
@@ -720,8 +754,7 @@ func (e *editor) keyActions() keyActions {
 		save:       e.save,
 		escape: func() bool {
 			if e.text.active() {
-				e.text.cancel()
-				e.refreshSurface()
+				e.cancelTyping()
 				e.status.SetText(editorHint())
 				e.canvas.QueueDraw()
 				return true
@@ -766,8 +799,21 @@ func (e *editor) commitTyping() {
 	if !e.text.active() {
 		return
 	}
-	e.selected = applyTextCommit(e.doc, &e.text)
-	e.refreshSurface()
+	e.selected = commitTextEdit(e.doc, &e.text, func(selected int) {
+		e.selected = selected
+		e.refreshSurface()
+		e.canvas.QueueDraw()
+	})
+}
+
+func (e *editor) cancelTyping() {
+	if !e.text.active() {
+		return
+	}
+	e.text.finish(func() {
+		e.refreshSurface()
+		e.canvas.QueueDraw()
+	})
 }
 
 func (e *editor) deleteSelected() {
@@ -843,7 +889,7 @@ func (e *editor) hideStepPop() {
 func (e *editor) save() {
 	e.commitTyping()
 	rendered := e.doc.Render()
-	if err := capture.WritePNG(e.path, rendered); err != nil {
+	if err := capture.WriteImage(e.path, rendered, capture.FormatForPath(e.path)); err != nil {
 		e.status.SetText(i18n.Tf("Could not save: %v", err))
 		return
 	}

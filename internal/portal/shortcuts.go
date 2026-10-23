@@ -41,18 +41,32 @@ func (c *Client) BindGlobalShortcuts(ctx context.Context, parentWindow string, s
 
 	signals := make(chan *dbus.Signal, 16)
 	conn.Signal(signals)
-	if err := conn.AddMatchSignalContext(ctx,
+	bound := false
+	defer func() {
+		if !bound {
+			conn.RemoveSignal(signals)
+		}
+	}()
+	responseMatch := []dbus.MatchOption{
 		dbus.WithMatchInterface(requestInterface),
 		dbus.WithMatchMember("Response"),
-	); err != nil {
+	}
+	if err := conn.AddMatchSignalContext(ctx, responseMatch...); err != nil {
 		return fmt.Errorf("subscribe to portal response: %w", err)
 	}
-	if err := conn.AddMatchSignalContext(ctx,
+	defer func() { _ = conn.RemoveMatchSignal(responseMatch...) }()
+	activationMatch := []dbus.MatchOption{
 		dbus.WithMatchInterface(shortcutsInterface),
 		dbus.WithMatchMember("Activated"),
-	); err != nil {
+	}
+	if err := conn.AddMatchSignalContext(ctx, activationMatch...); err != nil {
 		return fmt.Errorf("subscribe to shortcut activations: %w", err)
 	}
+	defer func() {
+		if !bound {
+			_ = conn.RemoveMatchSignal(activationMatch...)
+		}
+	}()
 
 	sessionToken := newHandleToken()
 	options := map[string]dbus.Variant{
@@ -79,6 +93,11 @@ func (c *Client) BindGlobalShortcuts(ctx context.Context, parentWindow string, s
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if !bound {
+			closeSession(session)
+		}
+	}()
 
 	payload := make([]struct {
 		ID      string
@@ -116,17 +135,12 @@ func (c *Client) BindGlobalShortcuts(ctx context.Context, parentWindow string, s
 		return fmt.Errorf("bind global shortcuts: %w", err)
 	}
 
+	bound = true
 	go func() {
+		defer conn.RemoveSignal(signals)
+		defer func() { _ = conn.RemoveMatchSignal(activationMatch...) }()
 		for signal := range signals {
-			if signal == nil || signal.Name != shortcutsInterface+".Activated" || len(signal.Body) < 2 {
-				continue
-			}
-			id, ok := signal.Body[1].(string)
-			if !ok || id == "" {
-				continue
-			}
-			log.Printf("global shortcut %s", id)
-			onActivate(id)
+			dispatchShortcutActivation(signal, session, shortcuts, onActivate)
 		}
 	}()
 
@@ -134,20 +148,43 @@ func (c *Client) BindGlobalShortcuts(ctx context.Context, parentWindow string, s
 	return nil
 }
 
+func dispatchShortcutActivation(signal *dbus.Signal, session dbus.ObjectPath, shortcuts []Shortcut, onActivate func(string)) {
+	if signal == nil || signal.Name != shortcutsInterface+".Activated" || len(signal.Body) < 2 {
+		return
+	}
+	owner, ok := signal.Body[0].(dbus.ObjectPath)
+	if !ok || owner != session {
+		return
+	}
+	id, ok := signal.Body[1].(string)
+	if !ok || id == "" || onActivate == nil {
+		return
+	}
+	for _, shortcut := range shortcuts {
+		if shortcut.ID == id {
+			log.Printf("global shortcut %s", id)
+			onActivate(id)
+			return
+		}
+	}
+}
+
 func objectPathOf(results map[string]dbus.Variant, key string) (dbus.ObjectPath, error) {
 	value, ok := results[key]
 	if !ok {
 		return "", fmt.Errorf("portal response missing %s", key)
 	}
+	var path dbus.ObjectPath
 	switch typed := value.Value().(type) {
 	case dbus.ObjectPath:
-		return typed, nil
+		path = typed
 	case string:
-		if typed == "" {
-			return "", fmt.Errorf("portal returned an empty %s", key)
-		}
-		return dbus.ObjectPath(typed), nil
+		path = dbus.ObjectPath(typed)
 	default:
 		return "", fmt.Errorf("portal returned unexpected %s type %T", key, typed)
 	}
+	if !path.IsValid() {
+		return "", fmt.Errorf("portal returned invalid %s path %q", key, path)
+	}
+	return path, nil
 }

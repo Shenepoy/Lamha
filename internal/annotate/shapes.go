@@ -6,15 +6,22 @@ import (
 	"math"
 )
 
-func strokeArrow(dst *image.NRGBA, x1, y1, x2, y2, width float64, ink color.NRGBA) {
-	width = math.Max(width, 1)
-	stampPath(dst, []Point{{X: x1, Y: y1}, {X: x2, Y: y2}}, width/2, ink)
-
-	angle := math.Atan2(y2-y1, x2-x1)
-	head := math.Max(width*4.2, 16)
-	left := Point{X: x2 + math.Cos(angle+math.Pi*0.82)*head, Y: y2 + math.Sin(angle+math.Pi*0.82)*head}
-	right := Point{X: x2 + math.Cos(angle-math.Pi*0.82)*head, Y: y2 + math.Sin(angle-math.Pi*0.82)*head}
-	fillTriangle(dst, Point{X: x2, Y: y2}, left, right, ink)
+// ArrowGeometry returns the head base and corners plus the shaft width.
+// Rendering, live previews and picking share the same bounded shape.
+func ArrowGeometry(x1, y1, x2, y2, width float64) (base, left, right Point, shaftWidth float64) {
+	dx, dy := x2-x1, y2-y1
+	length := math.Hypot(dx, dy)
+	if length < 0.001 {
+		return Point{X: x1, Y: y1}, Point{X: x2, Y: y2}, Point{X: x2, Y: y2}, 1
+	}
+	shaftWidth = math.Min(math.Max(width, 1), length*0.35)
+	headLength := math.Min(math.Max(shaftWidth*3, 12), length*0.65)
+	ux, uy := dx/length, dy/length
+	base = Point{X: x2 - ux*headLength, Y: y2 - uy*headLength}
+	halfHead := headLength * 0.5
+	left = Point{X: base.X - uy*halfHead, Y: base.Y + ux*halfHead}
+	right = Point{X: base.X + uy*halfHead, Y: base.Y - ux*halfHead}
+	return
 }
 
 func strokeEllipse(dst *image.NRGBA, x1, y1, x2, y2, width float64, ink color.NRGBA) {
@@ -39,25 +46,6 @@ func strokeEllipse(dst *image.NRGBA, x1, y1, x2, y2, width float64, ink color.NR
 	}
 }
 
-func fillTriangle(dst *image.NRGBA, a, b, c Point, ink color.NRGBA) {
-	minX := int(math.Floor(math.Min(a.X, math.Min(b.X, c.X))))
-	maxX := int(math.Ceil(math.Max(a.X, math.Max(b.X, c.X))))
-	minY := int(math.Floor(math.Min(a.Y, math.Min(b.Y, c.Y))))
-	maxY := int(math.Ceil(math.Max(a.Y, math.Max(b.Y, c.Y))))
-	for y := minY; y <= maxY; y++ {
-		for x := minX; x <= maxX; x++ {
-			if !inBounds(dst, x, y) {
-				continue
-			}
-			p := Point{X: float64(x) + 0.5, Y: float64(y) + 0.5}
-			if !pointInTriangle(p, a, b, c) {
-				continue
-			}
-			blendAt(dst, x, y, ink)
-		}
-	}
-}
-
 func pointInTriangle(p, a, b, c Point) bool {
 	d1 := sign(p, a, b)
 	d2 := sign(p, b, c)
@@ -72,15 +60,24 @@ func sign(p, a, b Point) float64 {
 }
 
 func hitArrow(s Stroke, p Point, slop float64) bool {
-	radius := math.Max(s.Width/2, 4) + slop
-	if distToSegment(p, Point{X: s.X1, Y: s.Y1}, Point{X: s.X2, Y: s.Y2}) <= radius {
+	if math.Hypot(s.X2-s.X1, s.Y2-s.Y1) < 0.001 {
+		return false
+	}
+	base, left, right, width := ArrowGeometry(s.X1, s.Y1, s.X2, s.Y2, s.Width)
+	radius := math.Max(width/2, 4) + slop
+	if distToSegment(p, Point{X: s.X1, Y: s.Y1}, base) <= radius {
 		return true
 	}
-	angle := math.Atan2(s.Y2-s.Y1, s.X2-s.X1)
-	head := math.Max(s.Width*4.2, 16) + slop
-	left := Point{X: s.X2 + math.Cos(angle+math.Pi*0.82)*head, Y: s.Y2 + math.Sin(angle+math.Pi*0.82)*head}
-	right := Point{X: s.X2 + math.Cos(angle-math.Pi*0.82)*head, Y: s.Y2 + math.Sin(angle-math.Pi*0.82)*head}
-	return pointInTriangle(p, Point{X: s.X2, Y: s.Y2}, left, right)
+	tip := Point{X: s.X2, Y: s.Y2}
+	if pointInTriangle(p, tip, left, right) {
+		return true
+	}
+	for _, edge := range [][2]Point{{tip, left}, {left, right}, {right, tip}} {
+		if distToSegment(p, edge[0], edge[1]) <= slop {
+			return true
+		}
+	}
+	return false
 }
 
 func hitEllipse(s Stroke, p Point, slop float64) bool {

@@ -1,8 +1,10 @@
 package keys
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -64,4 +66,49 @@ func TestEmptyAccelUnbinds(t *testing.T) {
 		t.Fatalf("Accel(CaptureScreen) = %q, want empty", store.Accel(CaptureScreen))
 	}
 	_ = os.Remove(store.path)
+}
+
+func TestUnboundShortcutCanBeReassigned(t *testing.T) {
+	store := &Store{values: defaults(), path: filepath.Join(t.TempDir(), "keybinds.json")}
+	if err := store.Set(ToolPen, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ToolSelect, "P"); err != nil {
+		t.Fatalf("reassign disabled pen shortcut: %v", err)
+	}
+}
+
+func TestSetRejectsReorderedModifiers(t *testing.T) {
+	store := &Store{values: defaults(), path: filepath.Join(t.TempDir(), "keybinds.json")}
+	if err := store.Set(ToolPen, "<Shift><Primary>a"); err == nil {
+		t.Fatal("accepted capture-area binding with reordered modifiers")
+	}
+}
+
+func TestConcurrentUpdatesPersistLatestBindings(t *testing.T) {
+	store := &Store{values: defaults(), path: filepath.Join(t.TempDir(), "keybinds.json")}
+	var workers sync.WaitGroup
+	for _, id := range []ID{ToolPen, ToolBox, ToolArrow, ToolText} {
+		workers.Go(func() {
+			for range 10 {
+				if err := store.Set(id, ""); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	data, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted map[ID]string
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []ID{ToolPen, ToolBox, ToolArrow, ToolText} {
+		if persisted[id] != store.Accel(id) {
+			t.Errorf("lost update for %s", id)
+		}
+	}
 }

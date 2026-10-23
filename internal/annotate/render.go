@@ -10,7 +10,7 @@ func apply(dst *image.NRGBA, stroke Stroke) {
 	width := math.Max(stroke.Width, 1)
 	switch stroke.Tool {
 	case ToolPen:
-		stampPath(dst, stroke.Points, width/2, stroke.Color.nrgbaColor())
+		drawPenPath(dst, stroke.Points, width, stroke.Color.nrgbaColor())
 	case ToolBox:
 		strokeRect(dst, rectFrom(stroke), int(math.Round(width)), stroke.Color.nrgbaColor())
 	case ToolHighlight:

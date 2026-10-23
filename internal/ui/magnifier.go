@@ -19,6 +19,7 @@ const (
 
 func bindCursorTracking(canvas *gtk.DrawingArea, onMove func(x, y float64), onLeave func()) {
 	motion := gtk.NewEventControllerMotion()
+	motion.ConnectEnter(func(x, y float64) { onMove(x, y) })
 	motion.ConnectMotion(func(x, y float64) { onMove(x, y) })
 	motion.ConnectLeave(func() { onLeave() })
 	canvas.AddController(motion)
@@ -211,27 +212,4 @@ func drawSelectedStroke(cr *cairo.Context, stroke annotate.Stroke) {
 	cr.Rectangle(float64(bounds.Min.X)+0.5, float64(bounds.Min.Y)+0.5, float64(bounds.Dx()-1), float64(bounds.Dy()-1))
 	cr.Stroke()
 	cr.SetDash(nil, 0)
-}
-
-func drawSmoothPath(cr *cairo.Context, points []annotate.Point, width float64) {
-	if len(points) == 0 {
-		return
-	}
-	cr.SetLineWidth(width)
-	cr.SetLineCap(cairo.LineCapRound)
-	cr.SetLineJoin(cairo.LineJoinRound)
-	if len(points) == 1 {
-		cr.Arc(points[0].X, points[0].Y, width/2, 0, 2*math.Pi)
-		cr.Fill()
-		return
-	}
-	cr.MoveTo(points[0].X, points[0].Y)
-	for i := 1; i < len(points)-1; i++ {
-		midX := (points[i].X + points[i+1].X) / 2
-		midY := (points[i].Y + points[i+1].Y) / 2
-		cr.CurveTo(points[i].X, points[i].Y, points[i].X, points[i].Y, midX, midY)
-	}
-	last := points[len(points)-1]
-	cr.LineTo(last.X, last.Y)
-	cr.Stroke()
 }

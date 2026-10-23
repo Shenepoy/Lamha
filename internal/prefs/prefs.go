@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/lamha-app/lamha/internal/configfile"
 )
 
 const (
@@ -22,6 +24,11 @@ const (
 	LanguageSystem  = "system"
 	LanguageEnglish = "en"
 	LanguageArabic  = "ar"
+
+	SaveFormatPNG  = "png"
+	SaveFormatJPEG = "jpeg"
+	SaveFormatJXL  = "jxl"
+	SaveFormatAVIF = "avif"
 
 	ToolbarEdgeTop    = "top"
 	ToolbarEdgeBottom = "bottom"
@@ -51,6 +58,7 @@ type Settings struct {
 	RenumberSteps    bool    `json:"renumber_steps"`
 	DeleteZeroSteps  bool    `json:"delete_zero_steps"`
 	SaveDirectory    string  `json:"save_directory"`
+	SaveFormat       string  `json:"save_format"`
 }
 
 type settingsFile struct {
@@ -67,11 +75,13 @@ type settingsFile struct {
 	RenumberSteps    *bool    `json:"renumber_steps"`
 	DeleteZeroSteps  *bool    `json:"delete_zero_steps"`
 	SaveDirectory    string   `json:"save_directory"`
+	SaveFormat       string   `json:"save_format"`
 }
 
 // Store is the process-wide preference file.
 type Store struct {
 	mu      sync.RWMutex
+	saveMu  sync.Mutex
 	current Settings
 	path    string
 }
@@ -338,6 +348,41 @@ func (s *Store) SetDeleteZeroSteps(deleteZero bool) error {
 	return s.save()
 }
 
+// SaveFormat is the image format used for new screenshots.
+func (s *Store) SaveFormat() string {
+	if s == nil {
+		return SaveFormatPNG
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return NormalizeSaveFormat(s.current.SaveFormat)
+}
+
+// SetSaveFormat persists the image format used for new screenshots.
+func (s *Store) SetSaveFormat(format string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.current.SaveFormat = NormalizeSaveFormat(format)
+	s.mu.Unlock()
+	return s.save()
+}
+
+// NormalizeSaveFormat accepts supported formats, defaulting to lossless PNG.
+func NormalizeSaveFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "jpg", SaveFormatJPEG:
+		return SaveFormatJPEG
+	case "jpegxl", "jpeg xl", SaveFormatJXL:
+		return SaveFormatJXL
+	case SaveFormatAVIF:
+		return SaveFormatAVIF
+	default:
+		return SaveFormatPNG
+	}
+}
+
 // SaveDirectory is where new screenshots are written.
 func (s *Store) SaveDirectory() string {
 	if s == nil {
@@ -398,13 +443,15 @@ func (s *Store) ResetToolbar() error {
 
 // ClampZoom keeps magnification inside the supported range.
 func ClampZoom(zoom float64) float64 {
-	if zoom == 0 {
+	if zoom == 0 || math.IsNaN(zoom) {
 		return DefaultMagnifierZoom
 	}
 	return math.Min(MaxMagnifierZoom, math.Max(MinMagnifierZoom, zoom))
 }
 
 func (s *Store) save() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	raw := s.current
 	path := s.path
@@ -414,10 +461,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return configfile.Write(path, append(data, '\n'))
 }
 
 func defaults() Settings {
@@ -433,6 +477,7 @@ func defaults() Settings {
 		ToolbarSnapAlign: true,
 		RenumberSteps:    true,
 		DeleteZeroSteps:  true,
+		SaveFormat:       SaveFormatPNG,
 	}
 }
 
@@ -441,6 +486,7 @@ func settingsFromFile(raw settingsFile) Settings {
 	out.MagnifierZoom = ClampZoom(raw.MagnifierZoom)
 	out.Theme = NormalizeTheme(raw.Theme)
 	out.Language = NormalizeLanguage(raw.Language)
+	out.SaveFormat = NormalizeSaveFormat(raw.SaveFormat)
 	if raw.ToolbarEdge != "" {
 		out.ToolbarEdge = NormalizeToolbarEdge(raw.ToolbarEdge)
 	}

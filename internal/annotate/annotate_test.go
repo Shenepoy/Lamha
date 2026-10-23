@@ -9,7 +9,37 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lamha-app/lamha/internal/capture"
 )
+
+func TestOpenAndAnnotateModernFormats(t *testing.T) {
+	for _, format := range []string{"jxl", "avif"} {
+		t.Run(format, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "capture."+format)
+			img := image.NewNRGBA(image.Rect(0, 0, 32, 24))
+			if err := capture.WriteImage(path, img, format); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Add(Stroke{Tool: ToolBox, Color: RGB(0xff0000), Width: 3, X1: 4, Y1: 4, X2: 20, Y2: 16})
+			if err := capture.WriteImage(path, doc.Render(), capture.FormatForPath(path)); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pixel := reopened.Raster().NRGBAAt(4, 4)
+			if reopened.Size() != image.Pt(32, 24) || pixel.R < 200 || pixel.A < 200 {
+				t.Fatalf("annotation was not preserved: size=%v pixel=%+v", reopened.Size(), pixel)
+			}
+		})
+	}
+}
 
 func TestFitAndToImage(t *testing.T) {
 	view := Fit(200, 100, 400, 400)
@@ -38,6 +68,59 @@ func TestRenderBoxAndUndo(t *testing.T) {
 	undone := doc.Render()
 	if undone.NRGBAAt(4, 4).R > 20 {
 		t.Fatal("undo did not restore the original pixels")
+	}
+}
+
+func TestRedoThenUndoPreservesSource(t *testing.T) {
+	base := color.NRGBA{R: 10, G: 10, B: 10, A: 255}
+	doc := solidDoc(24, 24, base)
+	doc.Add(Stroke{Tool: ToolBox, Color: RGB(0xff0000), Width: 2, X1: 4, Y1: 4, X2: 12, Y2: 12})
+	doc.Undo()
+	doc.Raster() // The UI refreshes its preview after each action.
+	doc.Redo()
+	if got := doc.Raster().NRGBAAt(4, 4); got.R < 200 {
+		t.Fatalf("redo did not restore mark: %+v", got)
+	}
+	doc.Undo()
+	if got := doc.Raster().NRGBAAt(4, 4); got != base {
+		t.Fatalf("redo changed the original screenshot: %+v", got)
+	}
+}
+
+func TestDuplicatePointStrokesAreIndependent(t *testing.T) {
+	for _, tool := range []Tool{ToolPen, ToolMagicErase, ToolStep} {
+		t.Run(fmt.Sprint(tool), func(t *testing.T) {
+			doc := solidDoc(100, 100, color.NRGBA{A: 255})
+			doc.Add(Stroke{Tool: tool, Points: []Point{{X: 10, Y: 10}}, Width: 2})
+			copyIndex := doc.Duplicate(0)
+			doc.Move(copyIndex, 5, 5)
+			original, _ := doc.Stroke(0)
+			if got := original.Points[0]; got != (Point{X: 10, Y: 10}) {
+				t.Fatalf("duplicating/moving changed original points: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDocumentOwnsStrokePoints(t *testing.T) {
+	doc := solidDoc(100, 100, color.NRGBA{A: 255})
+	input := Stroke{Tool: ToolMagicErase, Points: []Point{{X: 10, Y: 10}}}
+	doc.Add(input)
+	input.Points[0].X = 80
+	got, _ := doc.Stroke(0)
+	if got.Points[0].X != 10 {
+		t.Fatal("Add retained caller's mutable points")
+	}
+	got.Translate(5, 5)
+	stored, _ := doc.Stroke(0)
+	if stored.Points[0].X != 10 {
+		t.Fatal("Stroke exposed document's mutable points")
+	}
+	doc.Replace(0, got)
+	got.Points[0].X = 90
+	stored, _ = doc.Stroke(0)
+	if stored.Points[0].X != 15 {
+		t.Fatal("Replace retained caller's mutable points")
 	}
 }
 

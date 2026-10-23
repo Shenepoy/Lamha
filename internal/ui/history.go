@@ -45,7 +45,7 @@ func (w *Window) newHistoryRow(item capture.SavedCapture) *gtk.ListBoxRow {
 	box.SetMarginEnd(10)
 
 	thumb := gtk.NewPicture()
-	thumb.SetFilename(item.Path)
+	loadCapturePicture(thumb, item.Path, true)
 	thumb.SetSizeRequest(80, 50)
 	thumb.SetCanShrink(true)
 	thumb.SetContentFit(gtk.ContentFitCover)

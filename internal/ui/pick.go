@@ -98,9 +98,6 @@ func (w *Window) hideForCapture() {
 func (w *Window) hideForCaptureSettled(settle time.Duration) {
 	done := make(chan struct{})
 	glib.IdleAdd(func() {
-		if w.overlay != nil {
-			w.overlay.close(false)
-		}
 		w.parkTransientWindows()
 		w.hidePortalHostLocked()
 		w.window.SetVisible(false)

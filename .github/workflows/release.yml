@@ -55,6 +55,12 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test GTK on an isolated display
+        run: bash scripts/ci/test_gtk.sh
+
       - name: Test AppImage GTK runtime hook
         run: bash scripts/ci/test_appimage_gtk_runtime.sh
 

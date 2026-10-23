@@ -1,11 +1,14 @@
 package capture
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -89,6 +92,74 @@ func TestSaveImage(t *testing.T) {
 	}
 }
 
+func TestSaveImageFormats(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ format, ext, decoded string }{
+		{"png", ".png", "png"},
+		{"jpeg", ".jpg", "jpeg"},
+		{"jxl", ".jxl", "jxl"},
+		{"avif", ".avif", "avif"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			// Nonzero bounds exercise conversion of subimages as well.
+			img := image.NewNRGBA(image.Rect(0, 0, 32, 32)).SubImage(image.Rect(10, 10, 18, 18)).(*image.NRGBA)
+			if tc.format == "jxl" || tc.format == "avif" {
+				img.SetNRGBA(12, 12, color.NRGBA{R: 120, G: 60, B: 200, A: 128})
+			}
+			saved, err := store.SaveImageAs(img, tc.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Ext(saved.Path) != tc.ext || saved.Width != 8 || saved.Height != 8 || saved.Bytes <= 0 {
+				t.Fatalf("incorrect saved metadata: %+v", saved)
+			}
+			file, err := os.Open(saved.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			decoded, format, err := image.Decode(file)
+			if err != nil || format != tc.decoded {
+				t.Fatalf("decoded %q, error %v", format, err)
+			}
+			if tc.format == "jpeg" {
+				r, g, b, _ := decoded.At(0, 0).RGBA()
+				if r < 65000 || g < 65000 || b < 65000 {
+					t.Fatal("JPEG transparency was not composited onto white")
+				}
+			}
+			if tc.format == "jxl" || tc.format == "avif" {
+				got := color.NRGBAModel.Convert(decoded.At(2, 2)).(color.NRGBA)
+				if got.A != 128 {
+					t.Fatalf("alpha changed: %+v", got)
+				}
+				if tc.format == "jxl" && got != img.NRGBAAt(12, 12) {
+					t.Fatalf("lossless JXL changed pixel: %+v", got)
+				}
+			}
+			if err := WriteImage(saved.Path, image.NewNRGBA(image.Rect(0, 0, 4, 4)), FormatForPath(saved.Path)); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := os.Open(saved.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			cfg, format, err := image.DecodeConfig(reopened)
+			if err != nil || format != tc.decoded || cfg.Width != 4 {
+				t.Fatalf("annotation save changed format: %q, %+v, %v", format, cfg, err)
+			}
+		})
+	}
+	items, err := store.List()
+	if err != nil || len(items) != 4 {
+		t.Fatalf("format saves missing from history: %d, %v", len(items), err)
+	}
+}
+
 func TestWritePNG(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "annotated.png")
 	src := []byte("placeholder")
@@ -162,5 +233,54 @@ func TestPathFromFileURI(t *testing.T) {
 
 	if _, err := pathFromFileURI("https://example.test/capture.png"); err == nil {
 		t.Fatal("pathFromFileURI() accepted a non-file URI")
+	}
+}
+
+func TestRelativeStoreProducesAbsoluteURI(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store, err := NewStore("captures")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.SaveImage(image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := url.Parse(saved.URI)
+	if err != nil || !filepath.IsAbs(uri.Path) || uri.Opaque != "" || uri.Host != "" || !filepath.IsAbs(saved.Path) {
+		t.Fatalf("invalid capture URI %q: %v", saved.URI, err)
+	}
+}
+
+func TestListSkipsNonRegularImages(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(store.Directory(), "pipe.png"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("pipe.png", filepath.Join(store.Directory(), "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		items, err := store.List()
+		if err == nil && len(items) != 0 {
+			err = fmt.Errorf("listed %d non-regular files", len(items))
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		fd, err := syscall.Open(filepath.Join(store.Directory(), "pipe.png"), syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			syscall.Close(fd)
+		}
+		t.Fatal("history blocked opening a FIFO")
 	}
 }

@@ -20,12 +20,16 @@ sudo apt-get install -y --no-install-recommends \
   file \
   desktop-file-utils \
   dpkg-dev \
+  xvfb \
+  python3 \
+  libxtst6 \
   libgtk-4-1 \
   libgtk-4-bin \
   libgtk-4-common \
   libgtk-4-dev \
   libglib2.0-dev \
   libcairo2-dev \
+  libfontconfig1-dev \
   libpango1.0-dev \
   libgdk-pixbuf-2.0-dev \
   librsvg2-dev \

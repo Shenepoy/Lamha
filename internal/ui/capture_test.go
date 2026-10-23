@@ -68,3 +68,13 @@ func TestCaptureWindowPlanWhenMainWindowIsHidden(t *testing.T) {
 		t.Fatal("capture overlay should always use its own window")
 	}
 }
+
+func TestConfirmWithoutRegionDoesNothing(t *testing.T) {
+	// No document, clipboard or save widgets should be touched by Enter before
+	// the user selects a region.
+	overlay := &captureOverlay{mode: CaptureArea}
+	overlay.confirm()
+	if overlay.fading {
+		t.Fatal("empty capture was dismissed")
+	}
+}

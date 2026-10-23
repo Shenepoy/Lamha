@@ -103,7 +103,21 @@ Wayland selection before the overlay closes. This keeps GNOME clipboard-history
 tools from recording PNG bytes as text. Any malformed entries already in a
 clipboard history must be removed manually.
 
-Captures land in `$XDG_DATA_HOME/lamha/captures` (usually `~/.local/share/lamha/captures`).
+Captures are saved to `~/Pictures/Screenshots` (or `Screenshots` inside your XDG Pictures folder). Change the save location and choose PNG (lossless, default), JPEG XL (lossless), JPEG, or AVIF (smaller, lossy files) in Settings → Capture. Existing captures keep their format when annotated. JPEG XL and AVIF codecs are included in the binary; no extra tools are required. Previews and annotation support all four formats, and JPEG XL/AVIF clipboard copies use PNG for compatibility.
+
+### Fonts and languages
+
+Lamha includes regular and bold Noto Sans, Noto Sans Arabic, and Noto Sans Mono
+fonts in both the standalone binary and AppImage. It uses private, process-local
+font families so the interface and annotations do not depend on the host's
+preferred font or installed Noto version. Desktop text size and scaling are
+preserved; system fonts remain available as fallback for other scripts.
+
+The AppImage includes a relocatable Fontconfig configuration and repairs stale
+font paths inherited from another installation. Fonts are cached under
+`$XDG_CACHE_HOME/lamha/fonts`, with a temporary-directory fallback when the cache
+is unavailable. Cached files are checked against the embedded data before use.
+The fonts use the [SIL Open Font License](internal/typography/fonts/OFL.txt).
 
 ### Crash reports
 
@@ -158,7 +172,7 @@ The script pulls [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and w
 
 ## Develop
 
-**Requirements:** Go `1.26` · GTK4 · PipeWire (`libpipewire-0.3`) · `pkg-config`
+**Requirements:** Go `1.26.10` or newer · GTK4 · PipeWire (`libpipewire-0.3`) · `pkg-config`
 
 On NixOS (or with Nix installed):
 

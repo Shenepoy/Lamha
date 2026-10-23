@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/url"
@@ -16,6 +18,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gen2brain/avif"
+	"github.com/gen2brain/jpegxl"
 
 	"github.com/lamha-app/lamha/internal/prefs"
 )
@@ -41,6 +46,11 @@ func NewStore(directory string) (*Store, error) {
 	if directory == "" {
 		directory = prefs.DefaultSaveDirectory()
 	}
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, fmt.Errorf("resolve capture directory: %w", err)
+	}
+	directory = absolute
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return nil, fmt.Errorf("create capture directory: %w", err)
 	}
@@ -127,10 +137,22 @@ func CopyURIToTemp(rawURI string) (string, error) {
 
 // SaveImage writes img as a PNG in the capture library.
 func (s *Store) SaveImage(img image.Image) (SavedCapture, error) {
+	return s.SaveImageAs(img, prefs.SaveFormatPNG)
+}
+
+// SaveImageAs writes img in the requested format with a matching extension.
+func (s *Store) SaveImageAs(img image.Image, format string) (SavedCapture, error) {
+	format = prefs.NormalizeSaveFormat(format)
+	extension := ".png"
+	if format == prefs.SaveFormatJPEG {
+		extension = ".jpg"
+	} else if format == prefs.SaveFormatJXL || format == prefs.SaveFormatAVIF {
+		extension = "." + format
+	}
 	createdAt := time.Now()
-	name := fmt.Sprintf("Lamha-%s-%s.png", createdAt.Format("20060102-150405"), randomSuffix())
+	name := fmt.Sprintf("Lamha-%s-%s%s", createdAt.Format("20060102-150405"), randomSuffix(), extension)
 	destination := filepath.Join(s.directory, name)
-	if err := WritePNG(destination, img); err != nil {
+	if err := WriteImage(destination, img, format); err != nil {
 		return SavedCapture{}, err
 	}
 	bytes := int64(0)
@@ -151,6 +173,26 @@ func (s *Store) SaveImage(img image.Image) (SavedCapture, error) {
 // WritePNG replaces path with a PNG encoding of img using the same atomic
 // write used for portal captures.
 func WritePNG(path string, img image.Image) error {
+	return WriteImage(path, img, prefs.SaveFormatPNG)
+}
+
+// FormatForPath preserves the format when editing existing captures.
+// Other captures retain the editor's lossless PNG behavior.
+func FormatForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		return prefs.SaveFormatJPEG
+	case ".jxl":
+		return prefs.SaveFormatJXL
+	case ".avif":
+		return prefs.SaveFormatAVIF
+	default:
+		return prefs.SaveFormatPNG
+	}
+}
+
+// WriteImage atomically replaces path with the requested image encoding.
+func WriteImage(path string, img image.Image, format string) error {
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return fmt.Errorf("create capture directory: %w", err)
@@ -162,8 +204,7 @@ func WritePNG(path string, img image.Image) error {
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
 
-	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := encoder.Encode(temporary, img); err != nil {
+	if err := encodeImage(temporary, img, format); err != nil {
 		temporary.Close()
 		return fmt.Errorf("encode annotated capture: %w", err)
 	}
@@ -178,6 +219,30 @@ func WritePNG(path string, img image.Image) error {
 		return fmt.Errorf("save annotated capture: %w", err)
 	}
 	return nil
+}
+
+func encodeImage(out io.Writer, img image.Image, format string) error {
+	if format == prefs.SaveFormatJXL || format == prefs.SaveFormatAVIF {
+		// Give codecs a tightly packed, zero-origin buffer, including when the
+		// selection is a subimage with padding between rows.
+		bounds := img.Bounds()
+		pixels := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+		draw.Draw(pixels, pixels.Bounds(), img, bounds.Min, draw.Src)
+		if format == prefs.SaveFormatJXL {
+			return jpegxl.Encode(out, pixels, jpegxl.Options{Lossless: true, Effort: 3})
+		}
+		return avif.Encode(out, pixels, avif.Options{Quality: 90, QualityAlpha: 100, Speed: 8, ChromaSubsampling: image.YCbCrSubsampleRatio444})
+	}
+	if format == prefs.SaveFormatJPEG {
+		// JPEG has no alpha channel; composite transparent pixels onto white.
+		bounds := img.Bounds()
+		flattened := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+		draw.Draw(flattened, flattened.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(flattened, flattened.Bounds(), img, bounds.Min, draw.Over)
+		return jpeg.Encode(out, flattened, &jpeg.Options{Quality: 90})
+	}
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	return encoder.Encode(out, img)
 }
 
 // List returns saved captures, newest first. Temporary files and non-image
@@ -197,7 +262,7 @@ func (s *Store) List() ([]SavedCapture, error) {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		path := filepath.Join(s.directory, entry.Name())
@@ -236,7 +301,7 @@ func probeImageSize(path string) (int, int) {
 
 func hasKnownImageExt(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff":
+	case ".png", ".jpg", ".jpeg", ".jxl", ".avif", ".webp", ".tif", ".tiff":
 		return true
 	default:
 		return false
@@ -266,7 +331,7 @@ func fileURI(path string) string {
 
 func imageExtension(path string) string {
 	switch extension := strings.ToLower(filepath.Ext(path)); extension {
-	case ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff":
+	case ".png", ".jpg", ".jpeg", ".jxl", ".avif", ".webp", ".tif", ".tiff":
 		return extension
 	default:
 		return ".png"

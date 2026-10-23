@@ -66,9 +66,13 @@ func ensureToolbarCSS() {
   -gtk-icon-size: 28px;
 }
 .lamha-text-entry {
-  min-width: 180px;
+  min-width: 0;
   padding: 6px 10px;
   border-radius: 8px;
+}
+.lamha-text-entry-light {
+  background-color: #faf7fc;
+  color: #24212b;
 }
 .lamha-toolbar separator {
   min-width: 1px;
@@ -82,47 +86,27 @@ func ensureToolbarCSS() {
   min-height: 0;
   margin: 0;
 }
-.lamha-toolbar-vertical scale {
+.lamha-stroke-control > button {
   min-width: 0;
-  min-height: 40px;
-  max-width: 18px;
-  padding: 0;
-}
-.lamha-toolbar-horizontal scale {
-  min-height: 16px;
-  max-height: 18px;
-}
-.lamha-stroke-stepper {
-  margin: 2px 0;
-  padding: 2px;
+  min-height: 32px;
+  padding: 3px 6px;
   border-radius: 8px;
+  background: alpha(#7c2aa8, 0.08);
+  border: 1px solid alpha(#7c2aa8, 0.3);
 }
-.lamha-stroke-stepper-vertical {
-  min-width: 0;
+.lamha-stroke-control > button:hover {
+  background: alpha(#7c2aa8, 0.18);
 }
-.lamha-stroke-stepper-dark {
-  background-color: alpha(currentColor, 0.12);
-  border: 1px solid alpha(currentColor, 0.28);
-}
-.lamha-stroke-stepper-light {
-  background-color: alpha(@theme_fg_color, 0.08);
-  border: 1px solid @borders;
-  color: @theme_fg_color;
-}
-.lamha-stroke-stepper-light button,
-.lamha-stroke-stepper-light .lamha-stroke-value {
-  color: inherit;
-}
-.lamha-stroke-stepper button {
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0 4px;
-  border-radius: 6px;
+.lamha-stroke-control-dark > button {
+  color: #f2ecf7;
+  background: alpha(#ab7ac4, 0.15);
+  border-color: alpha(#ab7ac4, 0.45);
 }
 .lamha-stroke-value {
-  min-width: 2.2em;
+  min-width: 2em;
+  font-feature-settings: "tnum";
   font-weight: 600;
-  padding: 0 6px;
+  padding: 0 2px;
 }
 .lamha-step-pop contents,
 .lamha-step-pop {
@@ -170,6 +154,14 @@ func ensureToolbarCSS() {
   .lamha-stroke-stepper-dark {
     border-width: 2px;
   }
+}
+button.lamha-tool:checked,
+.lamha-editor-chrome button.lamha-tool:checked {
+  background-color: alpha(#7C2AA8, 0.16);
+  box-shadow: inset 0 0 0 1px alpha(#AB7AC4, 0.65);
+}
+button.lamha-tool:hover {
+  background-color: alpha(#7C2AA8, 0.10);
 }
 window.lamha-capture,
 window.lamha-capture > box,

@@ -25,6 +25,7 @@ type Window struct {
 	window              *gtk.ApplicationWindow
 	store               *capture.Store
 	preview             *gtk.Picture
+	previewCancel       func()
 	previewStack        *gtk.Stack
 	status              *gtk.Label
 	spinner             *gtk.Spinner
@@ -51,6 +52,8 @@ type Window struct {
 	menuTarget          *capture.SavedCapture
 	editor              *editor
 	overlay             *captureOverlay
+	overlays            []*captureOverlay
+	captureActionHeld   bool
 	portalHost          *gtk.Window
 	busy                bool
 	restoreAfterCapture bool
@@ -64,6 +67,7 @@ type Window struct {
 
 // New builds Lamha's main window and its local capture store.
 func New(application *gtk.Application) (*Window, error) {
+	ensureTypography()
 	store, err := capture.NewStore(prefs.Current().SaveDirectory())
 	if err != nil {
 		return nil, err
@@ -98,21 +102,12 @@ func (w *Window) Hide() {
 }
 
 func (w *Window) parkTransientWindows() {
-	if w.editor != nil {
-		w.editor.park()
-	}
 	for _, win := range []*gtk.Window{w.settingsWin, w.shortcuts, w.aboutWin} {
 		if win == nil {
 			continue
 		}
 		win.SetModal(false)
 		win.SetVisible(false)
-	}
-}
-
-func (w *Window) restoreParkedWindows() {
-	if w.editor != nil {
-		w.editor.unpark()
 	}
 }
 
@@ -362,6 +357,11 @@ func (w *Window) startCapture(mode CaptureMode) {
 	w.parkTransientWindows()
 	delay := delayFromIndex(w.delay.Selected())
 	w.captureWindowPlan = captureWindowPlanFor(w.window.IsVisible())
+	if w.overlay != nil {
+		// Keep the existing capture visible in the next screenshot.
+		w.captureWindowPlan.hideBeforeGrab = false
+		w.captureWindowPlan.restoreMain = false
+	}
 	w.restoreAfterCapture = w.captureWindowPlan.restoreMain
 	w.captureTrace = newCaptureTrace()
 	w.setBusy(true, i18n.T("Capturing screen…"))
@@ -450,18 +450,23 @@ func (w *Window) failCapture(err error) {
 		message = i18n.T("Capture timed out. Please try again.")
 	}
 	w.status.SetText(message)
-	if w.restoreAfterCapture {
-		w.Present()
-		w.restoreParkedWindows()
+	if w.overlay != nil {
+		w.overlay.window.Present()
 		return
 	}
-	w.restoreParkedWindows()
+	if w.restoreAfterCapture {
+		w.Present()
+		return
+	}
 	w.Notify("Lamha", message)
 }
 
 func (w *Window) showCapture(saved capture.SavedCapture, message string) {
 	w.lastCapture = &saved
-	w.preview.SetFilename(saved.Path)
+	if w.previewCancel != nil {
+		w.previewCancel()
+	}
+	w.previewCancel = loadCapturePicture(w.preview, saved.Path, false)
 	w.previewStack.SetVisibleChildName("image")
 	w.copyButton.SetSensitive(true)
 	w.annotateBtn.SetSensitive(true)
@@ -472,6 +477,10 @@ func (w *Window) showCapture(saved capture.SavedCapture, message string) {
 
 func (w *Window) showEmptyPreview() {
 	w.lastCapture = nil
+	if w.previewCancel != nil {
+		w.previewCancel()
+		w.previewCancel = nil
+	}
 	w.preview.SetFilename("")
 	w.previewStack.SetVisibleChildName("empty")
 	w.copyButton.SetSensitive(false)

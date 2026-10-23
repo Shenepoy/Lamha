@@ -7,6 +7,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/cairo"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
+	"github.com/lamha-app/lamha/internal/annotate"
 	"github.com/lamha-app/lamha/internal/i18n"
 	"github.com/lamha-app/lamha/internal/keys"
 )
@@ -25,8 +26,8 @@ const (
 
 type strokeControl struct {
 	box        *gtk.Box
-	stepper    *gtk.Box
-	scale      *gtk.Scale
+	button     *gtk.MenuButton
+	content    *gtk.Box
 	preview    *gtk.DrawingArea
 	adjustment *gtk.Adjustment
 	value      *gtk.Label
@@ -37,7 +38,7 @@ type strokeControl struct {
 }
 
 func strokeWidthTip() string {
-	return withKey(i18n.T("Stroke width"), keys.WidthDown) + " / " + accelLabel(keys.Current().Accel(keys.WidthUp))
+	return withKey(i18n.T("Stroke width"), keys.WidthDown) + " / " + accelLabel(keys.Current().Accel(keys.WidthUp)) + " · " + i18n.T("Scroll anywhere to adjust")
 }
 
 func clampStroke(width float64) float64 {
@@ -55,76 +56,58 @@ func newStrokeControl(value float64, compact, dark bool, tooltip string, onChang
 	value = clampStroke(value)
 	adj := gtk.NewAdjustment(value, minStrokeWidth, maxStrokeWidth, 1, 4, 0)
 
-	box := gtk.NewBox(gtk.OrientationHorizontal, 6)
+	box := gtk.NewBox(gtk.OrientationHorizontal, 0)
 	box.SetVAlign(gtk.AlignCenter)
 	box.SetHAlign(gtk.AlignCenter)
-	if !compact {
-		label := gtk.NewLabel(i18n.T("Stroke"))
-		label.SetCSSClasses([]string{"dim-label", "dimmed"})
-		box.Append(label)
-	}
-
 	ctrl := &strokeControl{box: box, adjustment: adj, compact: compact, dark: dark}
 
+	// One toolbar control combines the live preview and numeric size. The
+	// precise slider stays in a popover rather than occupying the toolbar.
+	button := gtk.NewMenuButton()
+	button.AddCSSClass("lamha-stroke-control")
+	button.SetTooltipText(fmt.Sprintf("%s: %.0f px\n%s", i18n.T("Stroke width"), value, tooltip))
+	unfocusable(&button.Widget)
+	content := gtk.NewBox(gtk.OrientationHorizontal, 6)
+	content.SetDirection(gtk.TextDirLTR)
 	preview := gtk.NewDrawingArea()
 	preview.SetHAlign(gtk.AlignCenter)
 	preview.SetVAlign(gtk.AlignCenter)
-	preview.SetCSSClasses([]string{"lamha-stroke-preview"})
-	preview.SetTooltipText(tooltip)
+	preview.AddCSSClass("lamha-stroke-preview")
 	preview.SetDrawFunc(func(_ *gtk.DrawingArea, cr *cairo.Context, width, height int) {
 		drawStrokePreview(cr, width, height, adj.Value(), ctrl.dark, ctrl.vertical)
 	})
-	unfocusable(&preview.Widget)
-	box.Append(preview)
-
-	scale := gtk.NewScale(gtk.OrientationHorizontal, adj)
-	scale.SetDrawValue(false)
-	scale.SetHAlign(gtk.AlignCenter)
-	scale.SetVAlign(gtk.AlignCenter)
-	scale.SetTooltipText(tooltip)
-	unfocusable(&scale.Widget)
-	box.Append(scale)
-
-	stepper := gtk.NewBox(gtk.OrientationHorizontal, 0)
-	stepper.SetHAlign(gtk.AlignCenter)
-	stepper.SetVAlign(gtk.AlignCenter)
-	if dark {
-		stepper.SetCSSClasses([]string{"lamha-stroke-stepper", "lamha-stroke-stepper-dark"})
-	} else {
-		stepper.SetCSSClasses([]string{"lamha-stroke-stepper", "lamha-stroke-stepper-light"})
-	}
-
-	minus := gtk.NewButtonWithLabel("−")
-	minus.SetTooltipText(withKey(i18n.T("Smaller brush"), keys.WidthDown))
-	minus.SetHasFrame(false)
-	unfocusable(&minus.Widget)
-
 	valueLabel := gtk.NewLabel(fmt.Sprintf("%.0f", value))
 	valueLabel.SetWidthChars(2)
-	valueLabel.SetXAlign(0.5)
-	valueLabel.SetCSSClasses([]string{"lamha-stroke-value"})
-	valueLabel.SetTooltipText(tooltip)
+	valueLabel.AddCSSClass("lamha-stroke-value")
+	content.Append(preview)
+	content.Append(valueLabel)
+	button.SetChild(content)
+	box.Append(button)
 
-	plus := gtk.NewButtonWithLabel("+")
-	plus.SetTooltipText(withKey(i18n.T("Larger brush"), keys.WidthUp))
-	plus.SetHasFrame(false)
-	unfocusable(&plus.Widget)
+	popover := gtk.NewPopover()
+	panel := gtk.NewBox(gtk.OrientationVertical, 8)
+	panel.SetMarginTop(12)
+	panel.SetMarginBottom(12)
+	panel.SetMarginStart(12)
+	panel.SetMarginEnd(12)
+	panel.Append(gtk.NewLabel(i18n.T("Stroke width")))
+	scale := gtk.NewScale(gtk.OrientationHorizontal, adj)
+	scale.SetSizeRequest(200, -1)
+	scale.SetDrawValue(true)
+	scale.SetDigits(0)
+	panel.Append(scale)
+	popover.SetChild(panel)
+	button.SetPopover(popover)
 
-	minus.ConnectClicked(func() { adj.SetValue(adj.Value() - 1) })
-	plus.ConnectClicked(func() { adj.SetValue(adj.Value() + 1) })
-
-	stepper.Append(minus)
-	stepper.Append(valueLabel)
-	stepper.Append(plus)
-	box.Append(stepper)
-
-	ctrl.stepper = stepper
-	ctrl.scale = scale
+	ctrl.button = button
+	ctrl.content = content
 	ctrl.preview = preview
 	ctrl.value = valueLabel
+	ctrl.SetDark(dark)
 	ctrl.applyLayout()
 	adj.ConnectValueChanged(func() {
 		ctrl.value.SetText(fmt.Sprintf("%.0f", adj.Value()))
+		ctrl.button.SetTooltipText(fmt.Sprintf("%s: %.0f px\n%s", i18n.T("Stroke width"), adj.Value(), tooltip))
 		preview.QueueDraw()
 		if ctrl.updating {
 			return
@@ -143,66 +126,74 @@ func (s *strokeControl) SetVertical(vertical bool) {
 }
 
 func (s *strokeControl) applyLayout() {
-	if s == nil || s.scale == nil {
+	if s == nil || s.preview == nil {
 		return
 	}
 	width, height := strokePreviewSize(s.compact, s.vertical)
-	s.preview.SetHExpand(false)
-	s.preview.SetVExpand(false)
 	s.preview.SetSizeRequest(width, height)
 	s.preview.SetContentWidth(width)
 	s.preview.SetContentHeight(height)
 	s.preview.QueueDraw()
-
 	if s.vertical {
-		s.box.SetOrientation(gtk.OrientationVertical)
-		s.box.SetSpacing(2)
-		s.box.SetHAlign(gtk.AlignCenter)
-		s.box.SetVAlign(gtk.AlignCenter)
-		s.box.SetHExpand(false)
-		s.box.SetVExpand(false)
-		s.scale.SetOrientation(gtk.OrientationVertical)
-		s.scale.SetHExpand(false)
-		s.scale.SetVExpand(false)
-		s.scale.SetSizeRequest(18, 48)
-		s.stepper.SetOrientation(gtk.OrientationVertical)
-		s.stepper.AddCSSClass("lamha-stroke-stepper-vertical")
-		return
-	}
-	s.box.SetOrientation(gtk.OrientationHorizontal)
-	s.box.SetSpacing(6)
-	s.box.SetHAlign(gtk.AlignCenter)
-	s.box.SetVAlign(gtk.AlignCenter)
-	s.box.SetHExpand(false)
-	s.box.SetVExpand(false)
-	s.scale.SetOrientation(gtk.OrientationHorizontal)
-	s.scale.SetHExpand(!s.compact)
-	s.scale.SetVExpand(false)
-	if s.compact {
-		s.scale.SetSizeRequest(72, 18)
+		s.content.SetOrientation(gtk.OrientationVertical)
+		s.content.SetSpacing(0)
 	} else {
-		s.scale.SetSizeRequest(140, 18)
+		s.content.SetOrientation(gtk.OrientationHorizontal)
+		s.content.SetSpacing(4)
 	}
-	s.stepper.SetOrientation(gtk.OrientationHorizontal)
-	s.stepper.RemoveCSSClass("lamha-stroke-stepper-vertical")
 }
 
 func (s *strokeControl) SetDark(dark bool) {
-	if s == nil || s.stepper == nil {
+	if s == nil || s.button == nil {
 		return
 	}
 	s.dark = dark
+	s.button.RemoveCSSClass("lamha-stroke-control-dark")
 	if dark {
-		s.stepper.SetCSSClasses([]string{"lamha-stroke-stepper", "lamha-stroke-stepper-dark"})
-	} else {
-		s.stepper.SetCSSClasses([]string{"lamha-stroke-stepper", "lamha-stroke-stepper-light"})
+		s.button.AddCSSClass("lamha-stroke-control-dark")
 	}
-	if s.vertical {
-		s.stepper.AddCSSClass("lamha-stroke-stepper-vertical")
+	s.preview.QueueDraw()
+}
+
+// Capture scroll before child widgets so the canvas, toolbar, and text entry
+// all adjust thickness once, without also scrolling a slider or toolbar.
+func bindStrokeScroll(widget *gtk.Widget, getWidth func() float64, setWidth func(float64)) *gtk.EventControllerScroll {
+	controller := gtk.NewEventControllerScroll(gtk.EventControllerScrollVertical)
+	controller.SetPropagationPhase(gtk.PhaseCapture)
+	controller.SetPropagationLimit(gtk.LimitNone)
+	var wheel strokeWheel
+	controller.ConnectScrollBegin(func() { wheel.remainder = 0 })
+	controller.ConnectScroll(func(_, dy float64) bool {
+		width := getWidth()
+		if next := wheel.apply(width, dy); next != width {
+			setWidth(next)
+		}
+		return true
+	})
+	widget.AddController(controller)
+	return controller
+}
+
+type strokeWheel struct{ remainder float64 }
+
+func (w *strokeWheel) apply(width, dy float64) float64 {
+	if math.IsNaN(dy) || math.IsInf(dy, 0) {
+		return width
 	}
-	if s.preview != nil {
-		s.preview.QueueDraw()
+	// Reversing direction should respond immediately, even after a partial
+	// touchpad movement. Wheel-up increases; wheel-down decreases.
+	delta := -dy
+	if delta*w.remainder < 0 {
+		w.remainder = 0
 	}
+	w.remainder += delta
+	steps := math.Trunc(w.remainder)
+	w.remainder -= steps
+	next := clampStroke(width + steps)
+	if next == minStrokeWidth || next == maxStrokeWidth {
+		w.remainder = 0
+	}
+	return next
 }
 
 func (s *strokeControl) SetValue(width float64) {
@@ -262,4 +253,13 @@ func drawStrokePreview(cr *cairo.Context, width, height int, thickness float64, 
 		cr.LineTo(float64(width)-strokePreviewPad, y)
 	}
 	cr.Stroke()
+}
+
+func strokeWithWidth(stroke annotate.Stroke, width float64) annotate.Stroke {
+	if stroke.Tool == annotate.ToolText {
+		center := stroke.X1 + annotate.MeasureText(stroke.Text, stroke.Width).Width/2
+		stroke.X1 = center - annotate.MeasureText(stroke.Text, width).Width/2
+	}
+	stroke.Width = width
+	return stroke
 }

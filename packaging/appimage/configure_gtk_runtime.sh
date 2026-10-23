@@ -54,6 +54,26 @@ if [[ -f "$apprun" ]] && ! grep -q 'export PATH="\$this_dir/usr/bin:' "$apprun";
   apprun_tmp=""
 fi
 
+# Always resolve the current mount/extraction directory, including when
+# linuxdeploy replaces our launcher and an inherited APPDIR points elsewhere.
+if [[ -f "$apprun" ]] && ! grep -q 'export APPDIR="\$this_dir"' "$apprun"; then
+  apprun_tmp="$(mktemp "${apprun}.XXXXXX")"
+  trap 'rm -f "${hook_tmp:-}" "${apprun_tmp:-}"' EXIT
+  awk '
+    !inserted && /^this_dir=/ {
+      print
+      print "export APPDIR=\"$this_dir\""
+      inserted = 1
+      next
+    }
+    { print }
+    END { if (!inserted) exit 1 }
+  ' "$apprun" > "$apprun_tmp"
+  chmod --reference="$apprun" "$apprun_tmp"
+  mv -f "$apprun_tmp" "$apprun"
+  apprun_tmp=""
+fi
+
 # Keep bundled GTK/GStreamer libraries ahead of host copies. linuxdeploy can
 # regenerate AppRun after installing the custom launcher, so repair this in
 # the final AppDir as well.
@@ -75,6 +95,13 @@ if [[ -f "$apprun" ]] && ! grep -q 'export LD_LIBRARY_PATH="\$this_dir/usr/lib' 
   apprun_tmp=""
 fi
 rm -f "$appdir/AppRun.wrapped"
+
+# Bundle a relocatable config rather than conda/Nix build-time paths. Font
+# files are embedded in the executable and registered before Pango starts.
+runtime_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p "$appdir/usr/etc/fonts"
+cp "$runtime_dir/fontconfig.conf" "$appdir/usr/etc/fonts/fonts.conf"
+cp "$runtime_dir/fontconfig.sh" "$appdir/apprun-hooks/lamha-fontconfig.sh"
 
 # Older linuxdeploy-plugin-gtk releases force X11 because their generated
 # hook does not provide xkeyboard-config data. Remove that override and add a
@@ -145,4 +172,7 @@ if [ -z "${XKB_CONFIG_ROOT:-}" ] || [ ! -d "${XKB_CONFIG_ROOT}/rules" ]; then
         export XKB_CONFIG_ROOT="/usr/share/X11/xkb"
     fi
 fi
+
+# Recover stale build-machine Fontconfig paths and use the bundled config.
+. "$APPDIR/apprun-hooks/lamha-fontconfig.sh"
 EOF

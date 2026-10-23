@@ -10,7 +10,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	_ "github.com/gen2brain/avif"
+	_ "github.com/gen2brain/jpegxl"
 )
 
 // Tool is one markup instrument.
@@ -131,9 +135,9 @@ func (d *Document) NextStep() int {
 
 // Add commits a finished stroke.
 func (d *Document) Add(stroke Stroke) {
-	if stroke.Tool == ToolPen {
-		stroke.Points = SmoothPath(stroke.Points)
-	}
+	// Keep the pointer trail unchanged; the shared path renderer smooths it.
+	// Smoothing again here would change the shape when the preview is committed.
+	stroke.Points = slices.Clone(stroke.Points)
 	if stroke.Tool == ToolStep {
 		if stroke.Step <= 0 {
 			stroke.Step = d.next
@@ -179,6 +183,9 @@ func (d *Document) Redo() bool {
 		d.next = stroke.Step + 1
 	}
 	if d.fresh && d.raster != nil {
+		if d.raster == d.source {
+			d.raster = cloneNRGBA(d.source)
+		}
 		apply(d.raster, stroke)
 		return true
 	}
@@ -206,7 +213,9 @@ func (d *Document) Stroke(i int) (Stroke, bool) {
 	if i < 0 || i >= len(d.strokes) {
 		return Stroke{}, false
 	}
-	return d.strokes[i], true
+	stroke := d.strokes[i]
+	stroke.Points = slices.Clone(stroke.Points)
+	return stroke, true
 }
 
 // Remove deletes the stroke at i.
@@ -297,6 +306,7 @@ func (d *Document) Replace(i int, stroke Stroke) bool {
 	if i < 0 || i >= len(d.strokes) {
 		return false
 	}
+	stroke.Points = slices.Clone(stroke.Points)
 	d.strokes[i] = stroke
 	d.recomputeNext()
 	d.invalidate()

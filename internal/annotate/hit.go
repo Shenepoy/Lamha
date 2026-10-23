@@ -51,7 +51,9 @@ func (s Stroke) Bounds() image.Rectangle {
 // Hit reports whether p is on or inside the stroke.
 func (s Stroke) Hit(p Point, slop float64) bool {
 	switch s.Tool {
-	case ToolPen, ToolMagicErase:
+	case ToolPen:
+		return hitPenPath(s.Points, s.Width, p, slop)
+	case ToolMagicErase:
 		radius := math.Max(s.Width/2, 4) + slop
 		if len(s.Points) == 1 {
 			return math.Hypot(p.X-s.Points[0].X, p.Y-s.Points[0].Y) <= radius

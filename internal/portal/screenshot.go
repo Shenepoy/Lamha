@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -168,9 +169,12 @@ func waitForResults(ctx context.Context, conn *dbus.Conn, requestPath dbus.Objec
 			}
 			return decodeResults(signal)
 		case <-ctx.Done():
-			_ = conn.Object(desktopService, requestPath).Call(
+			// Cleanup must remain bounded even when the portal is unresponsive.
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = conn.Object(desktopService, requestPath).CallWithContext(closeCtx,
 				requestInterface+".Close", 0,
 			).Err
+			cancel()
 			return nil, ctx.Err()
 		}
 	}

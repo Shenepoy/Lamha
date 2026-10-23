@@ -49,55 +49,67 @@ func ViaPortal(ctx context.Context, opts portal.ScreenshotOptions) (string, erro
 	}})
 }
 
-func hardTimeout(limit time.Duration, fn func() error) error {
-	if limit <= 0 {
-		return fn()
+// Each attempt owns a staging file. A backend may finish after its deadline,
+// so it must never be able to write into the next backend's capture.
+func runBackend(ctx context.Context, candidate backend) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	done := make(chan error, 1)
-	go func() { done <- fn() }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(limit):
-		return fmt.Errorf("timed out after %s: %w", limit, context.DeadlineExceeded)
-	}
-}
-
-func runBackends(ctx context.Context, perTry time.Duration, list []backend) (string, error) {
 	dest, err := os.CreateTemp("", "lamha-grab-*.png")
 	if err != nil {
 		return "", fmt.Errorf("create staging capture: %w", err)
 	}
-	destPath := dest.Name()
+	path := dest.Name()
 	if err := dest.Close(); err != nil {
-		os.Remove(destPath)
+		os.Remove(path)
 		return "", err
 	}
 
+	done := make(chan error)
+	go func() {
+		err := candidate.grab(ctx, path)
+		if err == nil && !fileNonEmpty(path) {
+			err = errors.New("wrote an empty file")
+		}
+		select {
+		case done <- err:
+		case <-ctx.Done():
+			// Remove output even if the backend recreated it after timeout.
+			os.Remove(path)
+		}
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			return path, nil
+		}
+		os.Remove(path)
+		return "", err
+	case <-ctx.Done():
+		os.Remove(path)
+		return "", ctx.Err()
+	}
+}
+
+func runBackends(ctx context.Context, perTry time.Duration, list []backend) (string, error) {
 	var errs []error
-	for _, backend := range list {
+	for _, candidate := range list {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		tryCtx := ctx
 		cancel := func() {}
 		if perTry > 0 {
 			tryCtx, cancel = context.WithTimeout(ctx, perTry)
 		}
-		err := hardTimeout(perTry, func() error {
-			return backend.grab(tryCtx, destPath)
-		})
+		path, err := runBackend(tryCtx, candidate)
 		cancel()
-		if err != nil {
-			log.Printf("lamha grab %s: %v", backend.name, err)
-			errs = append(errs, fmt.Errorf("%s: %w", backend.name, err))
-			continue
+		if err == nil {
+			return path, nil
 		}
-		if fileNonEmpty(destPath) {
-			return destPath, nil
-		}
-		log.Printf("lamha grab %s: empty file", backend.name)
-		errs = append(errs, fmt.Errorf("%s: wrote an empty file", backend.name))
+		log.Printf("lamha grab %s: %v", candidate.name, err)
+		errs = append(errs, fmt.Errorf("%s: %w", candidate.name, err))
 	}
-
-	os.Remove(destPath)
 	if len(errs) == 0 {
 		return "", errors.New("no screenshot backend is available")
 	}

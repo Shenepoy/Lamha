@@ -18,6 +18,7 @@ import (
 	"image"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unsafe"
 )
 
@@ -43,7 +44,7 @@ var (
 //export lamhaPipewireFrame
 func lamhaPipewireFrame(handle C.uintptr_t, data *C.uint8_t, size C.uint32_t,
 	width C.uint32_t, height C.uint32_t, stride C.int32_t, format C.uint32_t) {
-	if data == nil || size == 0 {
+	if data == nil || size == 0 || uint64(size) > (1<<31)-1 {
 		return
 	}
 	id := uint64(handle)
@@ -74,9 +75,15 @@ func lamhaPipewireFrame(handle C.uintptr_t, data *C.uint8_t, size C.uint32_t,
 // returns the first frame from the selected window as a native Go RGBA image.
 func capturePipeWireFrame(ctx context.Context, fd int, nodeID uint32) (*image.RGBA, error) {
 	if err := ctx.Err(); err != nil {
+		if fd >= 0 {
+			_ = syscall.Close(fd)
+		}
 		return nil, err
 	}
 	if fd < 0 || nodeID == 0 {
+		if fd >= 0 {
+			_ = syscall.Close(fd)
+		}
 		return nil, errors.New("invalid PipeWire file descriptor or node ID")
 	}
 
@@ -114,11 +121,15 @@ func capturePipeWireFrame(ctx context.Context, fd int, nodeID uint32) (*image.RG
 }
 
 func imageFromFrame(frame rawFrame) (*image.RGBA, error) {
-	if frame.width < 1 || frame.height < 1 {
+	maxInt := int(^uint(0) >> 1)
+	if frame.width < 1 || frame.height < 1 || frame.width > maxInt/4 {
 		return nil, errors.New("PipeWire returned an invalid image size")
 	}
 	if frame.stride < frame.width*4 {
 		return nil, fmt.Errorf("PipeWire returned an invalid stride %d", frame.stride)
+	}
+	if frame.height-1 > (maxInt-frame.width*4)/frame.stride {
+		return nil, errors.New("PipeWire frame size overflows address space")
 	}
 	needed := (frame.height-1)*frame.stride + frame.width*4
 	if len(frame.data) < needed {

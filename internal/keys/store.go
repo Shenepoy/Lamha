@@ -5,15 +5,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
+	"github.com/lamha-app/lamha/internal/configfile"
 	"github.com/lamha-app/lamha/internal/i18n"
 )
 
 // Store is the persisted set of user keybinds.
 type Store struct {
 	mu     sync.RWMutex
+	saveMu sync.Mutex
 	values map[ID]string
 	path   string
 }
@@ -78,13 +81,14 @@ func (s *Store) Set(id ID, accel string) error {
 		return fmt.Errorf(i18n.T("unknown shortcut %q"), id)
 	}
 	accel = strings.TrimSpace(accel)
+	s.mu.Lock()
 	if accel != "" {
-		if other, ok := s.usedBy(accel, id); ok {
+		if other, ok := s.usedByLocked(accel, id); ok {
+			s.mu.Unlock()
 			item, _ := Lookup(other)
 			return fmt.Errorf("%s", i18n.Tf("already used by %s", i18n.T(item.Label)))
 		}
 	}
-	s.mu.Lock()
 	s.values[id] = accel
 	s.mu.Unlock()
 	return s.save()
@@ -116,16 +120,14 @@ func (s *Store) GNOMEAccels() map[string]string {
 	}
 }
 
-func (s *Store) usedBy(accel string, skip ID) (ID, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *Store) usedByLocked(accel string, skip ID) (ID, bool) {
 	want := normalizeAccel(accel)
 	for _, item := range Catalog() {
 		if item.ID == skip {
 			continue
 		}
-		got := s.values[item.ID]
-		if got == "" {
+		got, exists := s.values[item.ID]
+		if !exists {
 			got = item.Default
 		}
 		if normalizeAccel(got) == want && want != "" {
@@ -136,6 +138,8 @@ func (s *Store) usedBy(accel string, skip ID) (ID, bool) {
 }
 
 func (s *Store) save() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	raw := make(map[string]string, len(s.values))
 	for id, accel := range s.values {
@@ -148,10 +152,7 @@ func (s *Store) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return configfile.Write(path, append(data, '\n'))
 }
 
 func defaults() map[ID]string {
@@ -179,5 +180,15 @@ func normalizeAccel(accel string) string {
 	s = strings.ReplaceAll(s, "<primary>", "<control>")
 	s = strings.ReplaceAll(s, "<mod1>", "<alt>")
 	s = strings.ReplaceAll(s, "<meta>", "<super>")
-	return s
+	var modifiers []string
+	for strings.HasPrefix(s, "<") {
+		end := strings.IndexByte(s, '>')
+		if end < 0 {
+			break
+		}
+		modifiers = append(modifiers, s[:end+1])
+		s = s[end+1:]
+	}
+	sort.Strings(modifiers)
+	return strings.Join(modifiers, "") + s
 }

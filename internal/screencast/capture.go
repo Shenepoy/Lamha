@@ -6,9 +6,8 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/png"
-	"os"
 
+	"github.com/lamha-app/lamha/internal/capture"
 	"github.com/lamha-app/lamha/internal/portal"
 )
 
@@ -51,21 +50,7 @@ func CaptureWindowToFile(ctx context.Context, parentWindow, path string) error {
 		return err
 	}
 
-	temporary, err := os.CreateTemp("", "lamha-window-capture-*.png")
-	if err != nil {
-		return fmt.Errorf("create temporary PNG: %w", err)
-	}
-	temporaryName := temporary.Name()
-	defer os.Remove(temporaryName)
-	if err := png.Encode(temporary, frame); err != nil {
-		temporary.Close()
-		return fmt.Errorf("encode window capture: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary PNG: %w", err)
-	}
-	if err := os.Rename(temporaryName, path); err != nil {
-		return fmt.Errorf("move window capture to %s: %w", path, err)
-	}
-	return nil
+	// Stage beside the destination so atomic rename also works when the
+	// output directory is on a different filesystem from the system temp dir.
+	return capture.WritePNG(path, frame)
 }

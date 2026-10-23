@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,6 +72,14 @@ func TestCopyWithWaylandCLIDoesNotWaitForForkedOwner(t *testing.T) {
 // Without a GTK display, image copies must fail rather than silently falling
 // back to wl-copy and corrupting clipboard history.
 func TestImageCopyDoesNotFallBackToCLI(t *testing.T) {
+	if os.Getenv("LAMHA_TEST_IMAGE_COPY_CHILD") != "1" {
+		command := exec.Command(os.Args[0], "-test.run=^TestImageCopyDoesNotFallBackToCLI$")
+		command.Env = append(os.Environ(), "LAMHA_TEST_IMAGE_COPY_CHILD=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("isolated clipboard test: %v\n%s", err, output)
+		}
+		return
+	}
 	directory := t.TempDir()
 	marker := filepath.Join(directory, "called")
 	command := "#!/bin/sh\nprintf called > \"$CLIPBOARD_TEST_CALLED\"\n"

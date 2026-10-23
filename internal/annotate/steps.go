@@ -9,6 +9,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/cairo"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/diamondburned/gotk4/pkg/pangocairo"
+	"github.com/lamha-app/lamha/internal/typography"
 )
 
 func drawStep(dst *image.NRGBA, cx, cy float64, number int, c color.NRGBA, diameter float64) {
@@ -110,7 +111,7 @@ func copyLayoutInk(layout *pango.Layout) (x, y, w, h int, ok bool) {
 }
 
 func paintStepToyFont(cr *cairo.Context, mid float64, label string, fontSize float64) {
-	cr.SelectFontFace("sans-serif", cairo.FontSlantNormal, cairo.FontWeightBold)
+	cr.SelectFontFace(typography.LatinFamily, cairo.FontSlantNormal, cairo.FontWeightBold)
 	cr.SetFontSize(fontSize)
 	ext := cr.TextExtents(label)
 	cr.MoveTo(mid-ext.Width/2-ext.XBearing+stepOpticalShift(label, ext.Width), mid-ext.Height/2-ext.YBearing)
@@ -118,6 +119,7 @@ func paintStepToyFont(cr *cairo.Context, mid float64, label string, fontSize flo
 }
 
 func newStepLayout(cr *cairo.Context, text string, size float64) *pango.Layout {
+	typography.Ensure()
 	if cr == nil {
 		return nil
 	}
@@ -125,7 +127,9 @@ func newStepLayout(cr *cairo.Context, text string, size float64) *pango.Layout {
 	if layout == nil {
 		return nil
 	}
-	desc := pango.FontDescriptionFromString("Noto Sans, DejaVu Sans, sans-serif")
+	typography.ConfigureAnnotationLayout(layout)
+	desc := pango.NewFontDescription()
+	desc.SetFamily(typography.LatinFamily)
 	desc.SetAbsoluteSize(math.Max(12, size) * pango.SCALE)
 	desc.SetWeight(pango.WeightBold)
 	layout.SetFontDescription(desc)

@@ -1,6 +1,7 @@
 #include "pipewire.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -131,7 +132,7 @@ static void on_process(void *data)
     uint32_t size;
     uint32_t offset;
     uint32_t available;
-    uint32_t expected;
+    uint64_t expected;
     uint32_t code;
 
     pipewire_buffer = pw_stream_dequeue_buffer(capture->stream);
@@ -166,11 +167,12 @@ static void on_process(void *data)
         signal_loop(capture);
         goto done;
     }
-    expected = (uint32_t)((uint64_t)(capture->height - 1) *
-                          (uint32_t)capture->stride + capture->width * 4);
-    if (available < expected) {
-        set_error(capture, "PipeWire frame is truncated (%u bytes, need %u)",
-                  available, expected);
+    expected = (uint64_t)(capture->height - 1) *
+               (uint32_t)capture->stride + (uint64_t)capture->width * 4;
+    // GoBytes takes a signed int length; never truncate the native size.
+    if ((uint64_t)capture->width * 4 > (uint32_t)capture->stride ||
+        expected > INT_MAX || available < expected) {
+        set_error(capture, "PipeWire frame has invalid size or stride");
         signal_loop(capture);
         goto done;
     }
@@ -187,7 +189,7 @@ static void on_process(void *data)
     // SPA buffer is queued again only after that callback returns.
     lamhaPipewireFrame(capture->handle,
                        (const uint8_t *)plane->data + offset,
-                       expected, capture->width, capture->height,
+                       (uint32_t)expected, capture->width, capture->height,
                        capture->stride, code);
     capture->got_frame = 1;
     signal_loop(capture);

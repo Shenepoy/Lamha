@@ -8,14 +8,18 @@ import (
 	"github.com/diamondburned/gotk4/pkg/cairo"
 	"github.com/diamondburned/gotk4/pkg/pango"
 	"github.com/diamondburned/gotk4/pkg/pangocairo"
+	"github.com/lamha-app/lamha/internal/typography"
 )
 
-const textFontFamily = "Noto Sans Arabic, Noto Naskh Arabic, Noto Sans, DejaVu Sans, sans-serif"
+const textFontFamily = typography.Family
 
 func newTextLayout(cr *cairo.Context, text string, size float64) *pango.Layout {
+	typography.Ensure()
 	layout := pangocairo.CreateLayout(cr)
+	typography.ConfigureAnnotationLayout(layout)
 	layout.SetAutoDir(true)
-	desc := pango.FontDescriptionFromString(textFontFamily)
+	desc := pango.NewFontDescription()
+	desc.SetFamily(textFontFamily)
 	desc.SetAbsoluteSize(math.Max(10, size) * pango.SCALE)
 	desc.SetWeight(pango.WeightBold)
 	layout.SetFontDescription(desc)
@@ -23,43 +27,76 @@ func newTextLayout(cr *cairo.Context, text string, size float64) *pango.Layout {
 	return layout
 }
 
+// TextMetrics describes the logical line box in image pixels.
+type TextMetrics struct{ Width, Height, Baseline float64 }
+
+func MeasureText(text string, width float64) TextMetrics {
+	surface := cairo.CreateImageSurface(cairo.FormatARGB32, 1, 1)
+	layout := newTextLayout(cairo.Create(surface), text, TextSize(width))
+	w, h := layout.Size()
+	return TextMetrics{Width: float64(w) / pango.SCALE, Height: float64(h) / pango.SCALE, Baseline: float64(layout.Baseline()) / pango.SCALE}
+}
+
+// TextStartCursor is the starting caret position relative to the annotation
+// origin. Editors use it to align native bidi input with the saved renderer.
+func TextStartCursor(text string, width float64) Point {
+	surface := cairo.CreateImageSurface(cairo.FormatARGB32, 1, 1)
+	cr := cairo.Create(surface)
+	cursor, _ := newTextLayout(cr, text, TextSize(width)).CursorPos(0)
+	return Point{X: float64(cursor.X()) / pango.SCALE, Y: float64(cursor.Y()) / pango.SCALE}
+}
+
 func measurePangoText(text string, width float64) (w, h int, ok bool) {
+	bounds, ok := measurePangoTextBounds(text, width)
+	return bounds.Dx(), bounds.Dy(), ok
+}
+
+func measurePangoTextBounds(text string, width float64) (image.Rectangle, bool) {
 	if text == "" {
 		text = " "
 	}
 	surf := cairo.CreateImageSurface(cairo.FormatARGB32, 1, 1)
 	if surf == nil {
-		return 0, 0, false
+		return image.Rectangle{}, false
 	}
 	cr := cairo.Create(surf)
 	if cr == nil {
-		return 0, 0, false
+		return image.Rectangle{}, false
 	}
-	pw, ph := newTextLayout(cr, text, TextSize(width)).PixelSize()
-	if pw < 1 || ph < 1 {
-		return 0, 0, false
+	ink, logical := newTextLayout(cr, text, TextSize(width)).PixelExtents()
+	if ink == nil || logical == nil {
+		return image.Rectangle{}, false
 	}
-	return pw, ph, true
+	// Combining marks and Arabic diacritics may extend beyond the logical
+	// line box, including above the origin. Keep those pixels in saved text.
+	bounds := image.Rect(logical.X(), logical.Y(), logical.X()+logical.Width(), logical.Y()+logical.Height())
+	bounds = bounds.Union(image.Rect(ink.X(), ink.Y(), ink.X()+ink.Width(), ink.Y()+ink.Height()))
+	return bounds, !bounds.Empty()
 }
 
 func pangoTextBounds(x, y float64, text string, width float64) (image.Rectangle, bool) {
-	w, h, ok := measurePangoText(text, width)
+	bounds, ok := measurePangoTextBounds(text, width)
 	if !ok {
 		return image.Rectangle{}, false
 	}
 	pad := math.Max(3, TextSize(width)*0.12)
-	return RectFromPoints(x-pad, y-pad, x+float64(w)+pad, y+float64(h)+pad), true
+	return RectFromPoints(x+float64(bounds.Min.X)-pad, y+float64(bounds.Min.Y)-pad, x+float64(bounds.Max.X)+pad, y+float64(bounds.Max.Y)+pad), true
 }
 
 // PaintText draws shaped Unicode, including Arabic, into a cairo context.
+// Preview and saved text use the same raster, including glyph overhangs.
 func PaintText(cr *cairo.Context, x, y float64, text string, r, g, b float64, width float64) {
 	if text == "" || cr == nil {
 		return
 	}
+	ink := color.NRGBA{R: uint8(math.Round(r * 255)), G: uint8(math.Round(g * 255)), B: uint8(math.Round(b * 255)), A: 255}
+	surface, offset, ok := pangoTextSurface(text, ink, width)
+	if !ok {
+		return
+	}
 	cr.Save()
-	cr.SetSourceRGB(r, g, b)
-	cr.MoveTo(x, y)
-	pangocairo.ShowLayout(cr, newTextLayout(cr, text, TextSize(width)))
+	cr.SetSourceSurface(surface, x+float64(offset.X), y+float64(offset.Y))
+	cr.Paint()
 	cr.Restore()
 }
 
@@ -67,24 +104,32 @@ func drawPangoLabel(dst *image.NRGBA, x, y float64, text string, ink color.NRGBA
 	if text == "" || dst == nil {
 		return false
 	}
-	w, h, ok := measurePangoText(text, width)
+	surface, offset, ok := pangoTextSurface(text, ink, width)
 	if !ok {
 		return false
 	}
-	pad := 4
-	surf := cairo.CreateImageSurface(cairo.FormatARGB32, w+pad*2, h+pad*2)
-	if surf == nil {
-		return false
+	blitCairoOver(dst, int(math.Round(x))+offset.X, int(math.Round(y))+offset.Y, surface)
+	return true
+}
+
+func pangoTextSurface(text string, ink color.NRGBA, width float64) (*cairo.Surface, image.Point, bool) {
+	bounds, ok := measurePangoTextBounds(text, width)
+	if !ok {
+		return nil, image.Point{}, false
 	}
-	cr := cairo.Create(surf)
+	pad := 4
+	surface := cairo.CreateImageSurface(cairo.FormatARGB32, bounds.Dx()+pad*2, bounds.Dy()+pad*2)
+	if surface == nil {
+		return nil, image.Point{}, false
+	}
+	cr := cairo.Create(surface)
 	if cr == nil {
-		return false
+		return nil, image.Point{}, false
 	}
 	cr.SetSourceRGBA(float64(ink.R)/255, float64(ink.G)/255, float64(ink.B)/255, float64(ink.A)/255)
-	cr.MoveTo(float64(pad), float64(pad))
+	cr.MoveTo(float64(pad-bounds.Min.X), float64(pad-bounds.Min.Y))
 	pangocairo.ShowLayout(cr, newTextLayout(cr, text, TextSize(width)))
-	blitCairoOver(dst, int(math.Round(x))-pad, int(math.Round(y))-pad, surf)
-	return true
+	return surface, bounds.Min.Sub(image.Pt(pad, pad)), true
 }
 
 func blitCairoOver(dst *image.NRGBA, ox, oy int, surf *cairo.Surface) {
