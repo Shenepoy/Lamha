@@ -25,7 +25,7 @@ jobs:
     name: Test & Binary
     # gotk4 v0.4.1 needs GLib 2.86+; Ubuntu 24.04 ships 2.80.
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -97,7 +97,9 @@ jobs:
           cache: true
 
       - name: Build AppImage
-        run: bash packaging/appimage/build.sh
+        run: |
+          bash scripts/ci/test_appimage_gdk_staging.sh
+          bash packaging/appimage/build.sh
 
       - name: Smoke-test AppImage payload
         run: bash scripts/ci/test_appimage_payload.sh dist/Lamha.AppDir

@@ -170,6 +170,9 @@ if [[ -n "$gtk4_libdir" ]]; then
     fi
     for gtk_entry in "$gtk4_libdir"/*; do
       [[ -e "$gtk_entry" || -L "$gtk_entry" ]] || continue
+      # Loaders are copied below. Linking this directory would make the copy
+      # point back at its source, or create a nested link on repeated builds.
+      [[ "$(basename "$gtk_entry")" == gdk-pixbuf-2.0 ]] && continue
       ln -sfn "$gtk_entry" "$gtk_compat_dir/$(basename "$gtk_entry")"
     done
     gtk_library_path="$gtk_compat_dir"
@@ -197,11 +200,7 @@ if [[ -n "$gtk4_libdir" ]]; then
     # loader tree into the writable compatibility root and point its pkg-config
     # libdir there so the GTK plugin can preserve /usr/lib-relative paths.
     if [[ -d "$gdk_binary_source" && -f "$gdk_pc_dir/gdk-pixbuf-2.0.pc" ]]; then
-      gdk_binary_compat_dir="$gtk_compat_dir/gdk-pixbuf-2.0/2.10.0"
-      mkdir -p "$gdk_binary_compat_dir"
-      chmod -R u+w "$gdk_binary_compat_dir"
-      cp -a "$gdk_binary_source"/. "$gdk_binary_compat_dir/"
-      chmod -R u+w "$gdk_binary_compat_dir"
+      bash "$root/packaging/appimage/stage_gdk_pixbuf.sh" "$gdk_binary_source" "$gtk_compat_dir"
       [[ -e "$pkgconfig_override/gdk-pixbuf-2.0.pc" ]] && \
         chmod u+w "$pkgconfig_override/gdk-pixbuf-2.0.pc"
       cp "$gdk_pc_dir/gdk-pixbuf-2.0.pc" "$pkgconfig_override/gdk-pixbuf-2.0.pc"

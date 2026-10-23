@@ -15,6 +15,7 @@ build:
 test:
 	go test ./...
 	bash scripts/ci/test_appimage_gtk_runtime.sh
+	bash scripts/ci/test_appimage_gdk_staging.sh
 
 fmt:
 	gofmt -w cmd internal
