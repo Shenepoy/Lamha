@@ -55,6 +55,8 @@ func TestEachCaptureSavesOnFirstEnter(t *testing.T) {
 		overlay := &captureOverlay{parent: parent, window: window, canvas: canvas, host: host,
 			doc: doc, selection: image.Rect(0, 0, 100, 100), copyOnSave: gtk.NewToggleButton(), status: gtk.NewLabel(""),
 			selected: -1}
+		overlay.refreshSurface()
+		surface := overlay.surface
 		defer window.Destroy()
 		parent.pushOverlay(overlay)
 		overlay.bindKeys()
@@ -105,8 +107,34 @@ func TestEachCaptureSavesOnFirstEnter(t *testing.T) {
 		if err != nil || len(items) != index+1 {
 			t.Fatalf("capture %d: one Enter saved %d captures; want %d (held=%v): %v", index+1, len(items), index+1, parent.captureActionHeld, err)
 		}
+		if overlay.doc != nil || overlay.canvas != nil || overlay.surface != nil || surface.Native() != 0 {
+			t.Fatal("completed capture retained its document, drawing area or Cairo surface")
+		}
 		if index == 2 && doc.Len() != 1 {
 			t.Fatal("Enter saved without committing the active text")
 		}
+	}
+}
+
+func TestClosingEditorReleasesRenderedImage(t *testing.T) {
+	if os.Getenv("LAMHA_TEST_TEXT") != "1" {
+		t.Skip("requires an isolated GTK display")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	gtk.Init()
+	path := filepath.Join(t.TempDir(), "source.png")
+	if err := capture.WritePNG(path, image.NewNRGBA(image.Rect(0, 0, 100, 100))); err != nil {
+		t.Fatal(err)
+	}
+	parent := &Window{window: &gtk.ApplicationWindow{Window: *gtk.NewWindow()}, status: gtk.NewLabel("")}
+	defer parent.window.Destroy()
+
+	parent.openEditor(path)
+	editor := parent.editor
+	surface := editor.surface
+	editor.window.Close()
+	if parent.editor != nil || editor.doc != nil || editor.canvas != nil || editor.surface != nil || surface.Native() != 0 {
+		t.Fatal("closed editor retained its document, drawing area or Cairo surface")
 	}
 }

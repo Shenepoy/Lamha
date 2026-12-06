@@ -17,6 +17,11 @@ type captureWindowPlan struct {
 	dedicatedOverlay bool
 }
 
+type captureRequest struct {
+	mode       CaptureMode
+	background bool
+}
+
 func captureWindowPlanFor(mainVisible bool) captureWindowPlan {
 	return captureWindowPlan{
 		restoreMain:      mainVisible,

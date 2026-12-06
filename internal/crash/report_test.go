@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func testInfo() AppInfo {
@@ -153,6 +154,51 @@ func TestIssueURLTruncatesLargeReport(t *testing.T) {
 	}
 	if !strings.Contains(parsed.Query().Get("body"), "report truncated") {
 		t.Fatal("issue body did not explain truncation")
+	}
+}
+
+func TestLargeReportKeepsLatestLogs(t *testing.T) {
+	dir := t.TempDir()
+	session, _, err := startInDir(dir, testInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	logs := strings.Repeat("old session output\n", maxReportBytes/8) + "LATEST: capture stopped here\n"
+	report := formatReport(testInfo(), time.Now(), "unexpected process exit", nil, "", logs)
+	if err := session.saveReport(report); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := session.pendingReport()
+	if err != nil || pending == nil {
+		t.Fatalf("pending report = %v, %v", pending, err)
+	}
+	parsed, err := url.Parse(IssueURL("https://example.com/issues", *pending))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"saved": pending.Text, "issue": parsed.Query().Get("body")} {
+		for _, want := range []string{"Lamha version: 26.09.0-test", "Recent log output (sanitized):", "LATEST: capture stopped here"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s report omitted %q", name, want)
+			}
+		}
+	}
+	if len(pending.Text) > maxReportBytes {
+		t.Fatalf("saved report too large: %d", len(pending.Text))
+	}
+}
+
+func TestTrimReportPreservesPanicAndUTF8(t *testing.T) {
+	report := formatReport(testInfo(), time.Now(), "panic", "boom", "panic stack\n", strings.Repeat("أحدث سجل\n", maxReportBytes))
+	for _, limit := range []int{maxReportBytes, maxIssueReportBytes} {
+		got := trimReport(report, limit)
+		if len(got) > limit || !utf8.ValidString(got) {
+			t.Fatalf("invalid report at limit %d: bytes=%d validUTF8=%v", limit, len(got), utf8.ValidString(got))
+		}
+		if !strings.Contains(got, "Panic value:\nboom\n\nStack trace:\npanic stack\n") {
+			t.Fatal("report lost panic details")
+		}
 	}
 }
 

@@ -45,7 +45,7 @@ func (w *Window) newHistoryRow(item capture.SavedCapture) *gtk.ListBoxRow {
 	box.SetMarginEnd(10)
 
 	thumb := gtk.NewPicture()
-	loadCapturePicture(thumb, item.Path, true)
+	cancelThumbnail := loadCapturePicture(thumb, item.Path, true)
 	thumb.SetSizeRequest(80, 50)
 	thumb.SetCanShrink(true)
 	thumb.SetContentFit(gtk.ContentFitCover)
@@ -71,21 +71,30 @@ func (w *Window) newHistoryRow(item capture.SavedCapture) *gtk.ListBoxRow {
 
 	box.Append(text)
 	row.SetChild(box)
-	w.attachHistoryMenu(row, item)
+	detachMenu := w.attachHistoryMenu(row, item)
+	w.historyRowCleanups = append(w.historyRowCleanups, func() {
+		cancelThumbnail()
+		detachMenu()
+	})
 	return row
 }
 
-func (w *Window) attachHistoryMenu(row *gtk.ListBoxRow, item capture.SavedCapture) {
+func (w *Window) attachHistoryMenu(row *gtk.ListBoxRow, item capture.SavedCapture) func() {
 	click := gtk.NewGestureClick()
 	click.SetButton(gdk.BUTTON_SECONDARY)
 	click.SetPropagationPhase(gtk.PhaseCapture)
-	click.ConnectPressed(func(nPress int, x, y float64) {
+	pressed := click.ConnectPressed(func(nPress int, x, y float64) {
 		click.SetState(gtk.EventSequenceClaimed)
 	})
-	click.ConnectReleased(func(nPress int, x, y float64) {
+	released := click.ConnectReleased(func(nPress int, x, y float64) {
 		w.popupCaptureMenu(&row.Widget, item, x, y)
 	})
 	row.AddController(click)
+	return func() {
+		click.HandlerDisconnect(pressed)
+		click.HandlerDisconnect(released)
+		row.RemoveController(click)
+	}
 }
 
 func (w *Window) attachPreviewMenu() {

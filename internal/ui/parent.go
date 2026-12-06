@@ -34,8 +34,15 @@ func (w *Window) exportPortalParent(ctx context.Context) (string, func()) {
 
 	done := make(chan result, 1)
 	glib.IdleAdd(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		w.dropExportedHandle()
 		err := requestWaylandExport(w.window, func(parent, handle string, toplevel *gdkwayland.WaylandToplevel) {
+			if ctx.Err() != nil {
+				toplevel.DropExportedHandle(handle)
+				return
+			}
 			w.exportedHandle = handle
 			w.exportedTop = toplevel
 			select {
@@ -102,6 +109,8 @@ func (w *Window) portalParent(ctx context.Context, forceHost bool) (string, func
 }
 
 func (w *Window) exportPortalHost(ctx context.Context) (string, func()) {
+	ctx, cancel := context.WithTimeout(ctx, parentExportTimeout)
+	defer cancel()
 	host, err := w.waitPortalHost(ctx)
 	if err != nil || host == nil {
 		return "", func() {}
@@ -113,12 +122,19 @@ func (w *Window) exportPortalHost(ctx context.Context) (string, func()) {
 	}
 	done := make(chan result, 1)
 	glib.IdleAdd(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		if host.Surface() == nil {
 			done <- result{drop: func() {}}
 			return
 		}
 		w.dropExportedHandle()
 		err := requestWaylandExportSurface(host.Surface(), func(parent, handle string, toplevel *gdkwayland.WaylandToplevel) {
+			if ctx.Err() != nil {
+				toplevel.DropExportedHandle(handle)
+				return
+			}
 			w.exportedHandle = handle
 			w.exportedTop = toplevel
 			done <- result{parent: parent, drop: func() {
@@ -143,11 +159,15 @@ func (w *Window) exportPortalHost(ctx context.Context) (string, func()) {
 func (w *Window) waitPortalHost(ctx context.Context) (*gtk.Window, error) {
 	ready := make(chan *gtk.Window, 1)
 	glib.IdleAdd(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		if w.portalHost != nil && w.portalHost.Mapped() && w.portalHost.Surface() != nil {
 			ready <- w.portalHost
 			return
 		}
 		if w.portalHost == nil {
+			ensureToolbarCSS()
 			win := gtk.NewWindow()
 			if app := w.window.Application(); app != nil {
 				win.SetApplication(app)
@@ -162,13 +182,15 @@ func (w *Window) waitPortalHost(ctx context.Context) (*gtk.Window, error) {
 			w.portalHost = win
 		}
 		host := w.portalHost
-		host.ConnectMap(func() {
+		var mapped glib.SignalHandle
+		mapped = host.ConnectMap(func() {
+			host.HandlerDisconnect(mapped)
 			select {
 			case ready <- host:
 			default:
 			}
 		})
-		host.Present()
+		host.SetVisible(true)
 	})
 	select {
 	case host := <-ready:
@@ -177,26 +199,6 @@ func (w *Window) waitPortalHost(ctx context.Context) (*gtk.Window, error) {
 		return nil, ctx.Err()
 	case <-time.After(2 * time.Second):
 		return nil, errors.New("portal host did not map")
-	}
-}
-
-func (w *Window) presentForPortal() {
-	ready := make(chan struct{}, 1)
-	glib.IdleAdd(func() {
-		if w.window.Mapped() && w.window.Surface() != nil {
-			ready <- struct{}{}
-		}
-		w.window.ConnectMap(func() {
-			select {
-			case ready <- struct{}{}:
-			default:
-			}
-		})
-		w.window.Present()
-	})
-	select {
-	case <-ready:
-	case <-time.After(2 * time.Second):
 	}
 }
 

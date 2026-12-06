@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/diamondburned/gotk4/pkg/core/glib"
@@ -33,6 +34,7 @@ type Window struct {
 	history             *gtk.ListBox
 	historyItems        []capture.SavedCapture
 	historyLoaded       bool
+	historyRowCleanups  []func()
 	captureArea         *gtk.Button
 	captureWindow       *gtk.Button
 	captureScreen       *gtk.Button
@@ -56,6 +58,11 @@ type Window struct {
 	captureActionHeld   bool
 	portalHost          *gtk.Window
 	busy                bool
+	busyOperations      int
+	activeCapture       CaptureMode
+	pendingCapture      *captureRequest
+	captureDrainPending bool
+	captureCancel       context.CancelFunc
 	restoreAfterCapture bool
 	shortcuts           *gtk.Window
 	historyMenu         *gtk.PopoverMenu
@@ -98,7 +105,24 @@ func (w *Window) Present() {
 
 // Hide sends Lamha to the background indicator.
 func (w *Window) Hide() {
+	w.suppressCaptureRestore()
+	w.parkTransientWindows()
+	w.dismissCrashNotice()
 	w.window.SetVisible(false)
+	if w.history != nil {
+		w.historyLoaded = false
+		w.historyItems = nil
+		w.clearHistoryRows()
+		w.clearPreviewPicture()
+	}
+}
+
+func (w *Window) suppressCaptureRestore() {
+	w.restoreAfterCapture = false
+	w.captureWindowPlan.restoreMain = false
+	for _, overlay := range w.overlays {
+		overlay.restoreMain = false
+	}
 }
 
 func (w *Window) parkTransientWindows() {
@@ -129,6 +153,18 @@ func (w *Window) Notify(title, body string) {
 
 // StartCapture begins a capture without forcing the main window open.
 func (w *Window) StartCapture(mode CaptureMode) {
+	w.requestCapture(captureRequest{mode: mode})
+}
+
+// StartBackgroundCapture handles shortcuts, tray actions and CLI requests.
+// Finishing these captures returns to the desktop even if the main window was
+// still mapped behind another app or minimized.
+func (w *Window) StartBackgroundCapture(mode CaptureMode) {
+	w.requestCapture(captureRequest{mode: mode, background: true})
+}
+
+func (w *Window) requestCapture(request captureRequest) {
+	mode := request.mode
 	if mode == CaptureNone {
 		w.Present()
 		return
@@ -137,7 +173,7 @@ func (w *Window) StartCapture(mode CaptureMode) {
 	// before starting a capture so it cannot retain the input grab while the
 	// fullscreen capture overlay is mapped.
 	w.dismissCrashNotice()
-	w.startCapture(mode)
+	w.startCapture(request)
 }
 
 func (w *Window) build() {
@@ -349,14 +385,33 @@ func (w *Window) buildPreviewPane() gtk.Widgetter {
 	return column
 }
 
-func (w *Window) startCapture(mode CaptureMode) {
+func (w *Window) startCapture(request captureRequest) {
+	mode := request.mode
+	if request.background {
+		w.suppressCaptureRestore()
+	}
 	if w.busy {
+		// Key repeat during a grab must not create a second overlay. A request
+		// during saving (or for another mode) gets one pending slot, with the
+		// latest mode winning, so it never requires a second press.
+		if w.activeCapture == mode {
+			w.pendingCapture = nil
+			log.Printf("capture request coalesced: mode=%d grab already in progress", mode)
+			return
+		}
+		w.pendingCapture = &request
+		log.Printf("capture request queued: mode=%d background=%v", mode, request.background)
 		return
 	}
+	w.pendingCapture = nil
+	w.activeCapture = mode
 
 	w.parkTransientWindows()
 	delay := delayFromIndex(w.delay.Selected())
 	w.captureWindowPlan = captureWindowPlanFor(w.window.IsVisible())
+	if request.background {
+		w.captureWindowPlan.restoreMain = false
+	}
 	if w.overlay != nil {
 		// Keep the existing capture visible in the next screenshot.
 		w.captureWindowPlan.hideBeforeGrab = false
@@ -369,9 +424,10 @@ func (w *Window) startCapture(mode CaptureMode) {
 	w.captureTrace.log("start", "mode=%d visible=%v mapped=%v delay=%s monitor=%v",
 		mode, w.window.IsVisible(), w.window.Mapped(), delay, !mon.Empty())
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	w.captureCancel = cancel
 	if mode == CaptureWindow {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			w.startWindowCapture(ctx, delay, mon)
 		}()
@@ -379,7 +435,6 @@ func (w *Window) startCapture(mode CaptureMode) {
 	}
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 
 		if delay > 0 {
@@ -400,7 +455,7 @@ func (w *Window) startCapture(mode CaptureMode) {
 		w.captureTrace.log("grab", "begin")
 		staging, err := w.grabSilent(ctx)
 		glib.IdleAdd(func() {
-			w.setBusy(false, "")
+			w.finishCaptureGrab()
 			if err != nil {
 				if w.captureTrace != nil {
 					w.captureTrace.log("grab", "failed: %v", err)
@@ -418,12 +473,24 @@ func (w *Window) startCapture(mode CaptureMode) {
 
 func (w *Window) captureFailed(err error) {
 	glib.IdleAdd(func() {
-		w.setBusy(false, "")
+		w.finishCaptureGrab()
 		w.failCapture(err)
 	})
 }
 
+func (w *Window) finishCaptureGrab() {
+	w.activeCapture = CaptureNone
+	w.captureCancel = nil
+	w.setBusy(false, "")
+}
+
 func (w *Window) setBusy(busy bool, message string) {
+	if busy {
+		w.busyOperations++
+	} else if w.busyOperations > 0 {
+		w.busyOperations--
+	}
+	busy = w.busyOperations > 0
 	w.busy = busy
 	w.captureArea.SetSensitive(!busy)
 	w.captureWindow.SetSensitive(!busy)
@@ -437,6 +504,20 @@ func (w *Window) setBusy(busy bool, message string) {
 		return
 	}
 	w.spinner.Stop()
+	if w.pendingCapture != nil && !w.captureDrainPending {
+		w.captureDrainPending = true
+		// Complete the current overlay/error/save callback before starting the
+		// next request, so the next grab sees the final window state.
+		glib.IdleAdd(func() {
+			w.captureDrainPending = false
+			if w.busy || w.pendingCapture == nil {
+				return
+			}
+			request := *w.pendingCapture
+			w.pendingCapture = nil
+			w.requestCapture(request)
+		})
+	}
 }
 
 func (w *Window) failCapture(err error) {
@@ -463,11 +544,13 @@ func (w *Window) failCapture(err error) {
 
 func (w *Window) showCapture(saved capture.SavedCapture, message string) {
 	w.lastCapture = &saved
-	if w.previewCancel != nil {
-		w.previewCancel()
+	if w.historyLoaded {
+		if w.previewCancel != nil {
+			w.previewCancel()
+		}
+		w.previewCancel = loadCapturePicture(w.preview, saved.Path, false)
+		w.previewStack.SetVisibleChildName("image")
 	}
-	w.previewCancel = loadCapturePicture(w.preview, saved.Path, false)
-	w.previewStack.SetVisibleChildName("image")
 	w.copyButton.SetSensitive(true)
 	w.annotateBtn.SetSensitive(true)
 	if message != "" {
@@ -477,14 +560,19 @@ func (w *Window) showCapture(saved capture.SavedCapture, message string) {
 
 func (w *Window) showEmptyPreview() {
 	w.lastCapture = nil
+	w.clearPreviewPicture()
+	w.previewStack.SetVisibleChildName("empty")
+	w.copyButton.SetSensitive(false)
+	w.annotateBtn.SetSensitive(false)
+}
+
+func (w *Window) clearPreviewPicture() {
 	if w.previewCancel != nil {
 		w.previewCancel()
 		w.previewCancel = nil
 	}
-	w.preview.SetFilename("")
-	w.previewStack.SetVisibleChildName("empty")
-	w.copyButton.SetSensitive(false)
-	w.annotateBtn.SetSensitive(false)
+	w.preview.SetFile(nil)
+	w.preview.SetPaintable(nil)
 }
 
 func (w *Window) afterAnnotation(path string, copied bool) {
@@ -496,8 +584,12 @@ func (w *Window) afterAnnotation(path string, copied bool) {
 	if copied {
 		message = i18n.Tf("Saved %s and copied it to the clipboard.", path)
 	}
-	w.showCapture(saved, message)
-	w.refreshHistory(path)
+	if w.historyLoaded {
+		w.status.SetText(message)
+		w.refreshHistory(path)
+	} else {
+		w.showCapture(saved, message)
+	}
 }
 
 func (w *Window) refreshHistory(selectPath string) {
@@ -509,7 +601,7 @@ func (w *Window) refreshHistory(selectPath string) {
 	w.historyLoaded = true
 
 	w.historyItems = items
-	w.history.RemoveAll()
+	w.clearHistoryRows()
 	for _, item := range items {
 		w.history.Append(w.newHistoryRow(item))
 	}
@@ -533,6 +625,14 @@ func (w *Window) refreshHistory(selectPath string) {
 	}
 }
 
+func (w *Window) clearHistoryRows() {
+	for _, cleanup := range w.historyRowCleanups {
+		cleanup()
+	}
+	w.historyRowCleanups = nil
+	w.history.RemoveAll()
+}
+
 func (w *Window) prependHistory(saved capture.SavedCapture) {
 	if !w.historyLoaded {
 		return
@@ -546,6 +646,9 @@ func (w *Window) prependHistory(saved capture.SavedCapture) {
 }
 
 func (w *Window) historySelected(row *gtk.ListBoxRow) {
+	if !w.historyLoaded {
+		return
+	}
 	if row == nil {
 		w.showEmptyPreview()
 		return

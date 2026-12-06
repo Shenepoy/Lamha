@@ -69,6 +69,10 @@ type captureOverlay struct {
 	wasMaximized  bool
 	keysCtl       *gtk.EventControllerKey
 	scrollCtl     *gtk.EventControllerScroll
+	windowClose   glib.SignalHandle
+	windowMap     glib.SignalHandle
+	canvasMap     glib.SignalHandle
+	canvasResize  glib.SignalHandle
 	trace         *captureTrace
 	loggedDraw    bool
 	stepPop       *stepNumberPop
@@ -148,7 +152,7 @@ func (o *captureOverlay) build() {
 		o.window.SetTitle(i18n.T("Lamha capture"))
 		o.window.SetIconName(brand.Name)
 		o.window.SetDecorated(false)
-		o.window.ConnectCloseRequest(func() bool {
+		o.windowClose = o.window.ConnectCloseRequest(func() bool {
 			o.close(true)
 			return true
 		})
@@ -223,7 +227,7 @@ func (o *captureOverlay) build() {
 	o.lens.setSize(o.magnifierSize)
 	o.lens.attach(o.host)
 	o.buildChrome()
-	o.canvas.ConnectResize(func(width, height int) {
+	o.canvasResize = o.canvas.ConnectResize(func(width, height int) {
 		o.trace.log("resize", "canvas=%dx%d", width, height)
 		size := o.doc.Size()
 		o.text.relayout(annotate.Fit(size.X, size.Y, width, height))
@@ -239,20 +243,15 @@ func (o *captureOverlay) build() {
 	// Retry from both map signals and an idle callback after Present so the
 	// canvas owns keyboard focus before the user starts dragging.
 	focus := func(stage string) {
-		if o.window == nil || o.canvas == nil || !o.window.Mapped() {
-			return
-		}
-		o.window.SetFocus(o.canvas)
-		focused := o.canvas.GrabFocus()
-		o.trace.log("focus", "%s result=%v window=%v canvas=%v", stage, focused, widgetGeom(o.window), widgetGeom(o.canvas))
+		o.focusCanvas(stage)
 	}
-	o.window.ConnectMap(func() {
+	o.windowMap = o.window.ConnectMap(func() {
 		glib.IdleAdd(func() bool {
 			focus("window-map")
 			return false
 		})
 	})
-	o.canvas.ConnectMap(func() {
+	o.canvasMap = o.canvas.ConnectMap(func() {
 		glib.IdleAdd(func() bool {
 			focus("canvas-map")
 			return false
@@ -408,7 +407,9 @@ func (o *captureOverlay) bindKeys() {
 		return o.keyPressed(keyval, state)
 	})
 	keysCtl.ConnectKeyReleased(func(_ uint, _ uint, _ gdk.ModifierType) {
-		o.parent.captureActionHeld = false
+		if o.parent != nil {
+			o.parent.captureActionHeld = false
+		}
 	})
 	o.window.AddController(keysCtl)
 }
@@ -857,7 +858,7 @@ func (o *captureOverlay) beginLiveMove() {
 	if o.selected < 0 {
 		return
 	}
-	o.surface = imageSurface(o.doc.RenderExcept(o.selected))
+	replaceImageSurface(&o.surface, o.doc.RenderExcept(o.selected))
 	o.updateLens()
 }
 
@@ -873,9 +874,9 @@ func (o *captureOverlay) skipStroke() int {
 
 func (o *captureOverlay) refreshSurface() {
 	if skip := o.skipStroke(); skip >= 0 {
-		o.surface = imageSurface(o.doc.RenderExcept(skip))
+		replaceImageSurface(&o.surface, o.doc.RenderExcept(skip))
 	} else {
-		o.surface = imageSurface(o.doc.Raster())
+		replaceImageSurface(&o.surface, o.doc.Raster())
 	}
 	o.refreshActions()
 	o.updateLens()
@@ -1165,6 +1166,7 @@ func (o *captureOverlay) confirm() {
 	copyOnSave := o.copyOnSave.Active()
 	format := prefs.Current().SaveFormat()
 	parent := o.parent
+	restoreMain := o.restoreMain
 	// Transfer the image while the overlay still has Wayland keyboard focus.
 	// The display/provider keeps it alive after the overlay closes.
 	var clipboardErr error
@@ -1173,7 +1175,7 @@ func (o *captureOverlay) confirm() {
 	}
 	o.dismiss(func() {
 		parent.setBusy(true, i18n.T("Saving capture…"))
-		if o.restoreMain && parent.overlay == nil {
+		if restoreMain && parent.overlay == nil {
 			parent.Present()
 		}
 	})
@@ -1185,7 +1187,7 @@ func (o *captureOverlay) confirm() {
 			if err != nil {
 				message := i18n.Tf("Could not save: %s", err.Error())
 				parent.status.SetText(message)
-				if !o.restoreMain {
+				if !restoreMain {
 					parent.Notify("Lamha", message)
 				}
 				return
@@ -1194,17 +1196,20 @@ func (o *captureOverlay) confirm() {
 			// Clipboard ownership belongs to the application's GDK display,
 			// not the short-lived overlay.
 			message := i18n.Tf("Saved %s", saved.Path)
-			parent.showCapture(saved, message)
-			parent.prependHistory(saved)
+			if parent.historyLoaded {
+				parent.prependHistory(saved)
+			} else {
+				parent.showCapture(saved, message)
+			}
 			if copyOnSave {
 				if clipboardErr != nil {
 					message = i18n.Tf("Saved, but clipboard copy failed: %s", clipboardErr.Error())
 				} else {
 					message = i18n.T("Saved and copied to the clipboard.")
 				}
-				parent.status.SetText(message)
 			}
-			if !o.restoreMain {
+			parent.status.SetText(message)
+			if !restoreMain {
 				parent.Notify("Lamha", message)
 			}
 		})
@@ -1212,11 +1217,12 @@ func (o *captureOverlay) confirm() {
 }
 
 func (o *captureOverlay) close(cancelled bool) {
+	parent, restoreMain := o.parent, o.restoreMain
 	o.dismiss(func() {
 		if cancelled {
-			o.parent.status.SetText(i18n.T("Capture cancelled."))
-			if o.restoreMain && o.parent.overlay == nil {
-				o.parent.Present()
+			parent.status.SetText(i18n.T("Capture cancelled."))
+			if restoreMain && parent.overlay == nil {
+				parent.Present()
 			}
 		}
 	})
@@ -1228,33 +1234,46 @@ func (o *captureOverlay) dismiss(after func()) {
 	}
 	o.text.cancel()
 	o.hideStepPop()
-	if o.lens != nil {
-		o.lens.hide()
-	}
+	o.lens.release()
 	o.fading = true
-	o.parent.removeOverlay(o)
+	parent := o.parent
+	parent.removeOverlay(o)
 	if o.staging != "" {
 		os.Remove(o.staging)
 		o.staging = ""
 	}
-	win := o.window
-	o.window = nil
-	if win == nil {
-		if after != nil {
-			after()
+	if o.canvas != nil {
+		o.canvas.SetDrawFunc(nil)
+		if o.canvasMap != 0 {
+			o.canvas.HandlerDisconnect(o.canvasMap)
 		}
-		return
+		if o.canvasResize != 0 {
+			o.canvas.HandlerDisconnect(o.canvasResize)
+		}
 	}
-	o.releaseWindow(win)
+	if win := o.window; win != nil {
+		o.window = nil
+		o.releaseWindow(win)
+	}
+	replaceImageSurface(&o.surface, nil)
+	// GTK callbacks and focus retries can outlive the window. Drop their
+	// references to the finished capture's document and widget tree.
+	*o = captureOverlay{fading: true}
 	if after != nil {
 		after()
 	}
-	if o.parent != nil && o.parent.overlay != nil {
-		o.parent.overlay.window.Present()
+	if parent.overlay != nil {
+		parent.overlay.window.Present()
 	}
 }
 
 func (o *captureOverlay) releaseWindow(win *gtk.Window) {
+	if o.windowClose != 0 {
+		win.HandlerDisconnect(o.windowClose)
+	}
+	if o.windowMap != 0 {
+		win.HandlerDisconnect(o.windowMap)
+	}
 	if o.scrollCtl != nil {
 		win.RemoveController(o.scrollCtl)
 		o.scrollCtl = nil
@@ -1277,15 +1296,14 @@ func (o *captureOverlay) releaseWindow(win *gtk.Window) {
 		if o.savedTitlebar != nil {
 			win.SetTitlebar(o.savedTitlebar)
 		}
-		if o.savedChild != nil {
-			win.SetChild(o.savedChild)
-		}
+		win.SetChild(o.savedChild)
 		if o.parent != nil && !o.restoreMain {
 			win.SetVisible(false)
 		}
 		return
 	}
 	win.SetVisible(false)
+	win.SetChild(nil)
 	win.Destroy()
 }
 
@@ -1343,8 +1361,7 @@ func (o *captureOverlay) showOnMonitor(width, height int, monitor *gdk.Monitor) 
 		o.borrowed, o.window.Mapped(), o.window.IsFullscreen())
 	o.window.Present()
 	if o.canvas != nil {
-		o.window.SetFocus(o.canvas)
-		o.canvas.GrabFocus()
+		o.focusCanvas("present")
 		o.canvas.QueueDraw()
 	}
 	// Present and fullscreen are asynchronous on Wayland. A short retry is
@@ -1352,11 +1369,7 @@ func (o *captureOverlay) showOnMonitor(width, height int, monitor *gdk.Monitor) 
 	// the surface, leaving Escape and pointer gestures without a focus owner.
 	for _, delay := range []uint{0, 50, 160} {
 		glib.TimeoutAdd(delay, func() bool {
-			if o.window == nil || o.canvas == nil {
-				return false
-			}
-			o.window.SetFocus(o.canvas)
-			o.canvas.GrabFocus()
+			o.focusCanvas("present-retry")
 			return false
 		})
 	}
@@ -1375,6 +1388,15 @@ func (o *captureOverlay) showOnMonitor(width, height int, monitor *gdk.Monitor) 
 		o.logChrome("show+80ms")
 		return false
 	})
+}
+
+func (o *captureOverlay) focusCanvas(stage string) {
+	if o.window == nil || o.canvas == nil || !o.window.Mapped() || !o.isTop() || o.text.active() {
+		return
+	}
+	o.window.SetFocus(o.canvas)
+	focused := o.canvas.GrabFocus()
+	o.trace.log("focus", "%s result=%v window=%v canvas=%v", stage, focused, widgetGeom(o.window), widgetGeom(o.canvas))
 }
 
 func clearOpaqueRegion(win *gtk.Window) {

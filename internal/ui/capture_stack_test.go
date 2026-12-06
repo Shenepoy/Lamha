@@ -52,6 +52,11 @@ func TestRemovingCapturePreservesOtherLayers(t *testing.T) {
 	if parent.overlay != nil || len(parent.overlays) != 0 {
 		t.Fatal("capture stack did not empty")
 	}
+	for _, overlay := range parent.overlays[:cap(parent.overlays)] {
+		if overlay != nil {
+			t.Fatal("capture stack retained a closed overlay")
+		}
+	}
 }
 
 func TestNewCaptureStackClearsPreviousHeldAction(t *testing.T) {

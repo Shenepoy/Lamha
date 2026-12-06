@@ -75,7 +75,7 @@ func (w *Window) startWindowCapture(ctx context.Context, delay time.Duration, mo
 	}
 
 	glib.IdleAdd(func() {
-		w.setBusy(false, "")
+		w.finishCaptureGrab()
 		log.Printf("opening capture overlay")
 		// The screenshot is a complete monitor. The overlay highlights the window
 		// under the cursor and crops it on a single click.
@@ -166,6 +166,10 @@ func (w *Window) grabSilent(ctx context.Context) (string, error) {
 	if err == nil {
 		log.Printf("silent portal grab was too small")
 		os.Remove(staging)
+		return "", errors.New("screenshot was empty")
+	}
+	if !errors.Is(err, portal.ErrDenied) {
+		return "", err
 	}
 
 	if w.captureTrace != nil {
@@ -175,13 +179,12 @@ func (w *Window) grabSilent(ctx context.Context) (string, error) {
 	}
 	glib.IdleAdd(func() {
 		w.status.SetText(i18n.T("GNOME needs one-time permission. Allow the system screenshot dialog."))
-		if !w.window.IsVisible() {
-			w.window.Present()
-		}
 	})
-	w.presentForPortal()
-	parent, drop := w.exportPortalParent(ctx)
+	// A dedicated transparent host supplies a real portal parent without
+	// presenting the history window or including it in the screenshot.
+	parent, drop := w.portalParent(ctx, true)
 	defer drop()
+	defer w.hidePortalHost()
 	if w.captureTrace != nil {
 		w.captureTrace.log("grab", "interactive portal parent=%q", parent)
 	} else {
@@ -191,9 +194,6 @@ func (w *Window) grabSilent(ctx context.Context) (string, error) {
 		ParentWindow: parent,
 		Interactive:  true,
 	})
-	if !w.restoreAfterCapture {
-		glib.IdleAdd(func() { w.window.SetVisible(false) })
-	}
 	if err != nil {
 		log.Printf("portal grab failed: %v", err)
 		return "", err

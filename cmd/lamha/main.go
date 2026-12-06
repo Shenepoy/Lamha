@@ -160,9 +160,9 @@ func run() (exitCode int) {
 		var err error
 		tray, err = indicator.Start(&indicator.Host{
 			OnShowWindow:    func() { glib.IdleAdd(func() { win.Present(); showPendingCrash(win) }) },
-			OnCaptureArea:   func() { glib.IdleAdd(func() { win.StartCapture(ui.CaptureArea) }) },
-			OnCaptureWindow: func() { glib.IdleAdd(func() { win.StartWindowPick() }) },
-			OnCaptureScreen: func() { glib.IdleAdd(func() { win.StartCapture(ui.CaptureScreen) }) },
+			OnCaptureArea:   func() { glib.IdleAdd(func() { win.StartBackgroundCapture(ui.CaptureArea) }) },
+			OnCaptureWindow: func() { glib.IdleAdd(func() { win.StartBackgroundCapture(ui.CaptureWindow) }) },
+			OnCaptureScreen: func() { glib.IdleAdd(func() { win.StartBackgroundCapture(ui.CaptureScreen) }) },
 			OnQuit:          func() { glib.IdleAdd(func() { app.Quit() }) },
 		})
 		if err != nil {
@@ -197,7 +197,7 @@ func run() (exitCode int) {
 			}
 			startServices(win)
 			notifyPendingCrash(win)
-			win.StartCapture(ui.CaptureArea)
+			win.StartBackgroundCapture(ui.CaptureArea)
 		})
 		addAction("capture-window", func() {
 			win, err := ensureWindow()
@@ -206,7 +206,7 @@ func run() (exitCode int) {
 			}
 			startServices(win)
 			notifyPendingCrash(win)
-			win.StartCapture(ui.CaptureWindow)
+			win.StartBackgroundCapture(ui.CaptureWindow)
 		})
 		addAction("capture-screen", func() {
 			win, err := ensureWindow()
@@ -215,7 +215,7 @@ func run() (exitCode int) {
 			}
 			startServices(win)
 			notifyPendingCrash(win)
-			win.StartCapture(ui.CaptureScreen)
+			win.StartBackgroundCapture(ui.CaptureScreen)
 		})
 		addAction("show", func() {
 			win, err := ensureWindow()
@@ -268,15 +268,12 @@ func run() (exitCode int) {
 				return 1
 			}
 			notifyPendingCrash(win)
-			win.StartCapture(mode)
+			win.StartBackgroundCapture(mode)
 			return 0
 		}
 
 		if dict != nil && dict.Contains("background") {
-			if pendingCrash != nil {
-				win.Present()
-				showPendingCrash(win)
-			}
+			notifyPendingCrash(win)
 			return 0
 		}
 
@@ -320,11 +317,11 @@ func bindPortalShortcuts(win *ui.Window) {
 		glib.IdleAdd(func() {
 			switch id {
 			case portal.ShortcutArea:
-				win.StartCapture(ui.CaptureArea)
+				win.StartBackgroundCapture(ui.CaptureArea)
 			case portal.ShortcutWindow:
-				win.StartCapture(ui.CaptureWindow)
+				win.StartBackgroundCapture(ui.CaptureWindow)
 			case portal.ShortcutScreen:
-				win.StartCapture(ui.CaptureScreen)
+				win.StartBackgroundCapture(ui.CaptureScreen)
 			}
 		})
 	})

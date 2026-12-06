@@ -21,6 +21,7 @@ sudo apt-get install -y --no-install-recommends \
   desktop-file-utils \
   dpkg-dev \
   xvfb \
+  dbus \
   python3 \
   libxtst6 \
   libgtk-4-1 \

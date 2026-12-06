@@ -1,12 +1,12 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"image/draw"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
@@ -17,59 +17,90 @@ import (
 	"github.com/lamha-app/lamha/internal/i18n"
 )
 
-// Bound decoder memory use when a history folder contains many large captures.
-var capturePictureSlots = make(chan struct{}, 2)
+const (
+	captureThumbnailWidth  = 160
+	captureThumbnailHeight = 100
+)
 
-// loadCapturePicture supplies codecs that GTK installations may not include.
-// Decoding stays off the GTK thread; cancellation prevents a previous preview
-// request from replacing the image after the user selects another capture.
+// Limit concurrent thumbnail decodes without making the selected preview wait
+// behind every thumbnail in a large history.
+var (
+	captureThumbnailSlots = make(chan struct{}, 2)
+	capturePreviewSlots   = make(chan struct{}, 1)
+)
+
+// loadCapturePicture keeps thumbnails small and supplies codecs GTK may lack.
+// The caller cancels work on the GTK thread before replacing the picture.
 func loadCapturePicture(picture *gtk.Picture, path string, thumbnail bool) func() {
 	picture.SetTooltipText("")
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".jxl", ".avif":
-	default:
+	extension := strings.ToLower(filepath.Ext(path))
+	useGoDecoder := extension == ".jxl" || extension == ".avif"
+	if !thumbnail && !useGoDecoder {
 		picture.SetFilename(path)
 		return func() {}
 	}
 	picture.SetPaintable(nil)
-	var cancelled atomic.Bool
+	slots := capturePreviewSlots
+	if thumbnail {
+		slots = captureThumbnailSlots
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		capturePictureSlots <- struct{}{}
-		if cancelled.Load() {
-			<-capturePictureSlots
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
 			return
 		}
-		pixels, err := decodeCapturePixels(path)
-		if cancelled.Load() {
-			<-capturePictureSlots
+		if ctx.Err() != nil {
+			<-slots
+			return
+		}
+		pixbuf, err := capturePicturePixbuf(path, thumbnail, useGoDecoder)
+		if ctx.Err() != nil {
+			<-slots
 			return
 		}
 		coreglib.IdleAdd(func() {
-			defer func() { <-capturePictureSlots }()
-			if cancelled.Load() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
 				picture.SetTooltipText(i18n.Tf("Could not load image: %v", err))
 				return
 			}
-			pixbuf := gdkpixbuf.NewPixbufFromBytes(glib.NewBytes(pixels.Pix), gdkpixbuf.ColorspaceRGB, true, 8, pixels.Rect.Dx(), pixels.Rect.Dy(), pixels.Stride)
-			if thumbnail && (pixbuf.Width() > 160 || pixbuf.Height() > 100) {
-				// Preserve enough pixels for GTK's cover fit without retaining
-				// a full-resolution texture for every history thumbnail.
-				width, height := pixbuf.Width(), pixbuf.Height()
-				cropWidth, cropHeight := width, height
-				if width*100 > height*160 {
-					cropWidth = max(1, height*160/100)
-				} else {
-					cropHeight = max(1, width*100/160)
-				}
-				pixbuf = pixbuf.NewSubpixbuf((width-cropWidth)/2, (height-cropHeight)/2, cropWidth, cropHeight).ScaleSimple(160, 100, gdkpixbuf.InterpBilinear)
-			}
 			picture.SetPaintable(gdk.NewTextureForPixbuf(pixbuf))
 		})
 	}()
-	return func() { cancelled.Store(true) }
+	return func() {
+		cancel()
+		if thumbnail {
+			picture.SetPaintable(nil)
+		}
+	}
+}
+
+func capturePicturePixbuf(path string, thumbnail, useGoDecoder bool) (*gdkpixbuf.Pixbuf, error) {
+	if !useGoDecoder {
+		return gdkpixbuf.NewPixbufFromFileAtScale(path, captureThumbnailWidth, captureThumbnailHeight, true)
+	}
+	pixels, err := decodeCapturePixels(path)
+	if err != nil {
+		return nil, err
+	}
+	width, height := pixels.Rect.Dx(), pixels.Rect.Dy()
+	pixbuf := gdkpixbuf.NewPixbufFromBytes(glib.NewBytes(pixels.Pix), gdkpixbuf.ColorspaceRGB, true, 8, width, height, pixels.Stride)
+	if !thumbnail || (width <= captureThumbnailWidth && height <= captureThumbnailHeight) {
+		return pixbuf, nil
+	}
+	cropWidth, cropHeight := width, height
+	if width*captureThumbnailHeight > height*captureThumbnailWidth {
+		cropWidth = max(1, height*captureThumbnailWidth/captureThumbnailHeight)
+	} else {
+		cropHeight = max(1, width*captureThumbnailHeight/captureThumbnailWidth)
+	}
+	cropped := pixbuf.NewSubpixbuf((width-cropWidth)/2, (height-cropHeight)/2, cropWidth, cropHeight)
+	return cropped.ScaleSimple(captureThumbnailWidth, captureThumbnailHeight, gdkpixbuf.InterpBilinear), nil
 }
 
 func decodeCapturePixels(path string) (*image.NRGBA, error) {
@@ -81,6 +112,9 @@ func decodeCapturePixels(path string) (*image.NRGBA, error) {
 	img, _, err := image.Decode(file)
 	if err != nil {
 		return nil, err
+	}
+	if pixels, ok := img.(*image.NRGBA); ok && pixels.Rect.Min == (image.Point{}) && pixels.Stride == pixels.Rect.Dx()*4 {
+		return pixels, nil
 	}
 	bounds := img.Bounds()
 	pixels := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))

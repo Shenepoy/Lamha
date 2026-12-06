@@ -19,6 +19,8 @@ fi
 export DISPLAY=":$(cat "$scratch/display")"
 export GDK_BACKEND=x11
 export GSK_RENDERER=cairo
+export GTK_A11Y=none
+export GIO_USE_VFS=local
 export XDG_CONFIG_HOME="$scratch/config"
 export XDG_DATA_HOME="$scratch/data"
 export LAMHA_TEST_TEXT=1
@@ -26,4 +28,5 @@ export LAMHA_TEST_TEXT_POINTER=1
 export LAMHA_TEST_STROKE=1
 export LAMHA_TEST_TYPOGRAPHY=1
 export LAMHA_TEST_IMAGE_PREVIEWS=1
-go test ./internal/ui -count=1 -timeout=120s "$@"
+export LAMHA_TEST_CAPTURE_PORTAL=1
+dbus-run-session -- go test ./internal/ui -count=1 -timeout=120s "$@"

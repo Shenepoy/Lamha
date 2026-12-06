@@ -54,8 +54,9 @@ try:
             time.sleep(0.025)
     button(0)
     time.sleep(0.08)
-    if sys.argv[1] == "enter":
-        key = x.XKeysymToKeycode(display, x.XStringToKeysym(b"Return"))
+    if sys.argv[1] in ("enter", "escape"):
+        name = b"Return" if sys.argv[1] == "enter" else b"Escape"
+        key = x.XKeysymToKeycode(display, x.XStringToKeysym(name))
         t.XTestFakeKeyEvent(display, key, 1, 0)
         x.XFlush(display)
         time.sleep(0.08)

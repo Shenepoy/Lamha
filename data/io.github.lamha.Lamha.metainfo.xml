@@ -28,6 +28,12 @@
     <value key="X-AppImage-UpdateInformation">gh-releases-zsync|Zyzto|Lamha|latest|Lamha-*x86_64.AppImage.zsync</value>
   </custom>
   <releases>
+    <release version="26.12.0" date="2026-12-06">
+      <url>https://github.com/Zyzto/Lamha/releases/tag/v26.12.0</url>
+      <description>
+        <p>Run shortcut, tray, and command-line captures in the background without reopening the history window, queue shortcut presses during saves, load smaller history thumbnails off the main thread, keep the newest log output in crash reports, and fix portal parent and lens resource cleanup.</p>
+      </description>
+    </release>
     <release version="26.10.1" date="2026-10-23">
       <url>https://github.com/Zyzto/Lamha/releases/tag/v26.10.1</url>
       <description>

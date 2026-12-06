@@ -93,6 +93,13 @@ func (m *magnifierLens) hide() {
 	m.layer.SetVisible(false)
 }
 
+func (m *magnifierLens) release() {
+	if m != nil {
+		m.hide()
+		m.area.SetDrawFunc(nil)
+	}
+}
+
 func (m *magnifierLens) follow(view annotate.View, src *image.NRGBA, widgetX, widgetY float64, areaW, areaH int) {
 	if m == nil || src == nil || areaW < 8 || areaH < 8 {
 		m.hide()
@@ -157,7 +164,9 @@ func (m *magnifierLens) draw(_ *gtk.DrawingArea, cr *cairo.Context, width, heigh
 		cr.Translate(cx, cy)
 		cr.Scale(m.scale, m.scale)
 		cr.Translate(ox-m.cx, oy-m.cy)
-		paintSurface(cr, imageSurface(tile), cairo.FilterNearest)
+		surface := imageSurface(tile)
+		paintSurface(cr, surface, cairo.FilterNearest)
+		surface.Close()
 	}
 	cr.Restore()
 

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"slices"
+
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 	"github.com/lamha-app/lamha/internal/keys"
@@ -58,7 +60,7 @@ func (w *Window) pushOverlay(overlay *captureOverlay) {
 func (w *Window) removeOverlay(overlay *captureOverlay) {
 	for i, candidate := range w.overlays {
 		if candidate == overlay {
-			w.overlays = append(w.overlays[:i], w.overlays[i+1:]...)
+			w.overlays = slices.Delete(w.overlays, i, i+1)
 			break
 		}
 	}

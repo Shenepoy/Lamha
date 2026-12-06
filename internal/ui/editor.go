@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
+	"github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
@@ -68,12 +69,13 @@ type editor struct {
 	lens          *magnifierLens
 	stepPop       *stepNumberPop
 	justDragged   bool
+	windowClose   glib.SignalHandle
+	canvasResize  glib.SignalHandle
 }
 
 func (w *Window) openEditor(path string) {
 	if w.editor != nil {
-		w.editor.window.Destroy()
-		w.editor = nil
+		w.editor.close()
 	}
 
 	doc, err := annotate.Open(path)
@@ -113,14 +115,9 @@ func (e *editor) build() {
 	e.window.SetHideOnClose(false)
 	applyDirection(&e.window.Widget)
 	e.window.SetDefaultSize(1100, 760)
-	e.window.ConnectCloseRequest(func() bool {
-		e.text.cancel()
-		e.hideStepPop()
-		if e.lens != nil {
-			e.lens.hide()
-		}
-		e.parent.editor = nil
-		return false
+	e.windowClose = e.window.ConnectCloseRequest(func() bool {
+		e.close()
+		return true
 	})
 
 	keysCtl := gtk.NewEventControllerKey()
@@ -204,7 +201,7 @@ func (e *editor) build() {
 	e.canvas.SetFocusable(true)
 	e.canvas.SetCursorFromName(cursorForTool(e.tool))
 	e.canvas.SetDrawFunc(e.draw)
-	e.canvas.ConnectResize(func(width, height int) {
+	e.canvasResize = e.canvas.ConnectResize(func(width, height int) {
 		size := e.doc.Size()
 		e.text.relayout(annotate.Fit(size.X, size.Y, width, height))
 	})
@@ -251,6 +248,25 @@ func (e *editor) build() {
 	root.Append(e.host)
 
 	e.window.SetChild(root)
+}
+
+func (e *editor) close() {
+	win := e.window
+	if win == nil {
+		return
+	}
+	e.text.cancel()
+	e.hideStepPop()
+	e.lens.release()
+	e.canvas.SetDrawFunc(nil)
+	e.canvas.HandlerDisconnect(e.canvasResize)
+	win.HandlerDisconnect(e.windowClose)
+	win.SetVisible(false)
+	win.SetChild(nil)
+	win.Destroy()
+	replaceImageSurface(&e.surface, nil)
+	e.parent.editor = nil
+	*e = editor{}
 }
 
 func (e *editor) refreshChromeTheme() {
@@ -597,7 +613,7 @@ func (e *editor) beginLiveMove() {
 	if e.selected < 0 {
 		return
 	}
-	e.surface = imageSurface(e.doc.RenderExcept(e.selected))
+	replaceImageSurface(&e.surface, e.doc.RenderExcept(e.selected))
 	e.updateLens()
 }
 
@@ -613,9 +629,9 @@ func (e *editor) skipStroke() int {
 
 func (e *editor) refreshSurface() {
 	if skip := e.skipStroke(); skip >= 0 {
-		e.surface = imageSurface(e.doc.RenderExcept(skip))
+		replaceImageSurface(&e.surface, e.doc.RenderExcept(skip))
 	} else {
-		e.surface = imageSurface(e.doc.Raster())
+		replaceImageSurface(&e.surface, e.doc.Raster())
 	}
 	e.refreshActions()
 	e.updateLens()

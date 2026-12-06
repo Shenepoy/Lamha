@@ -1,7 +1,22 @@
 package ui
 
+/*
+#cgo pkg-config: cairo
+#include <cairo.h>
+#include <stdint.h>
+
+static void paint_surface(uintptr_t context, uintptr_t surface, cairo_filter_t filter) {
+	cairo_t *cr = (cairo_t *)context;
+	cairo_set_source_surface(cr, (cairo_surface_t *)surface, 0, 0);
+	cairo_pattern_set_filter(cairo_get_source(cr), filter);
+	cairo_paint(cr);
+}
+*/
+import "C"
+
 import (
 	"image"
+	"runtime"
 
 	"github.com/diamondburned/gotk4/pkg/cairo"
 )
@@ -55,13 +70,16 @@ func paintSurface(cr *cairo.Context, surface *cairo.Surface, filter cairo.Filter
 	if surface == nil {
 		return
 	}
-	pattern, err := cairo.NewPatternForSurface(surface)
-	if err != nil {
-		cr.SetSourceSurface(surface, 0, 0)
-		cr.Paint()
-		return
+	// The context owns its source pattern. Avoid taking an extra reference
+	// that would keep the pixel surface alive until a Go finalizer ran.
+	C.paint_surface(C.uintptr_t(cr.Native()), C.uintptr_t(surface.Native()), C.cairo_filter_t(filter))
+	runtime.KeepAlive(cr)
+	runtime.KeepAlive(surface)
+}
+
+func replaceImageSurface(surface **cairo.Surface, pixels *image.NRGBA) {
+	if *surface != nil {
+		(*surface).Close()
 	}
-	pattern.PatternSetFilter(filter)
-	cr.SetSource(pattern)
-	cr.Paint()
+	*surface = imageSurface(pixels)
 }

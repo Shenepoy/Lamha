@@ -98,6 +98,12 @@ Lamha, takes a silent Wayland screenshot, and performs the cursor-based window
 selection itself. If the desktop does not expose window geometry through
 AT-SPI, drag the window bounds as a fallback.
 
+Captures started from shortcuts, the tray, or `--capture` return to the desktop
+without reopening the history window. A shortcut pressed while a capture is
+saving queues one request; repeated presses during the same screen grab do not
+create extra overlays. Screenshot permission dialogs appear only when access
+is denied, without opening the history window.
+
 Images copied from the annotation overlay are published as a typed `image/png`
 Wayland selection before the overlay closes. This keeps GNOME clipboard-history
 tools from recording PNG bytes as text. Any malformed entries already in a

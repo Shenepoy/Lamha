@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -305,7 +306,7 @@ func (s *Session) pendingReport() (*Report, error) {
 }
 
 func (s *Session) saveReport(report string) error {
-	report = trim(report, maxReportBytes)
+	report = trimReport(report, maxReportBytes)
 	if err := writeFile(s.reportPath, []byte(report)); err != nil {
 		return err
 	}
@@ -529,7 +530,7 @@ func IssueURL(repoURL string, report Report) string {
 		return ""
 	}
 	body := "## What happened?\n\nLamha stopped unexpectedly. Please describe what you were doing before the crash.\n\n" +
-		"## Diagnostics\n\n```text\n" + trim(strings.ReplaceAll(report.Text, "```", "'''"), maxIssueReportBytes) + "\n```\n\n" +
+		"## Diagnostics\n\n```text\n" + trimReport(strings.ReplaceAll(report.Text, "```", "'''"), maxIssueReportBytes) + "\n```\n\n" +
 		"## Reproduction steps\n\n1.\n2.\n3.\n"
 	query := u.Query()
 	query.Set("title", "[Crash] Lamha stopped unexpectedly")
@@ -543,4 +544,25 @@ func trim(value string, limit int) string {
 		return value
 	}
 	return value[:limit] + "\n[report truncated; use Copy report or attach the local file]\n"
+}
+
+// Keep session metadata and panic details at the front, but retain the newest
+// log output when limiting either the saved report or its issue preview.
+func trimReport(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	const logHeader = "\nRecent log output (sanitized):\n"
+	const omitted = "[older log output omitted; report truncated]\n"
+	before, logs, ok := strings.Cut(value, logHeader)
+	header := before + logHeader
+	budget := limit - len(header) - len(omitted)
+	if !ok || budget <= 0 {
+		return trim(value, limit)
+	}
+	start := len(logs) - budget
+	for start < len(logs) && !utf8.RuneStart(logs[start]) {
+		start++
+	}
+	return header + omitted + logs[start:]
 }

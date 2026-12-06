@@ -11,6 +11,7 @@ import (
 
 	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gdk/v4"
+	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 
@@ -100,21 +101,25 @@ func TestModernCapturePictures(t *testing.T) {
 			t.Fatal("image preview did not finish")
 		}
 	}
-	for _, format := range []string{"jxl", "avif"} {
+	for _, format := range []string{"png", "jpeg", "jxl", "avif"} {
 		path := filepath.Join(t.TempDir(), "preview."+format)
-		if err := capture.WriteImage(path, image.NewNRGBA(image.Rect(0, 0, 200, 120)), format); err != nil {
+		if err := capture.WriteImage(path, image.NewNRGBA(image.Rect(0, 0, 240, 150)), format); err != nil {
 			t.Fatal(err)
 		}
 		picture := gtk.NewPicture()
 		loadCapturePicture(picture, path, false)
 		pumpUntil(func() bool { return picture.Paintable() != nil })
-		if picture.Paintable().IntrinsicWidth() != 200 {
+		if picture.Paintable().IntrinsicWidth() != 240 {
 			t.Fatalf("%s preview has wrong size", format)
 		}
-		loadCapturePicture(picture, path, true)
+		cancelThumbnail := loadCapturePicture(picture, path, true)
 		pumpUntil(func() bool { return picture.Paintable() != nil })
 		if picture.Paintable().IntrinsicWidth() != 160 || picture.Paintable().IntrinsicHeight() != 100 {
 			t.Fatalf("%s thumbnail was not resized", format)
+		}
+		cancelThumbnail()
+		if picture.Paintable() != nil {
+			t.Fatalf("%s thumbnail still held pixels after its row was released", format)
 		}
 		cancel := loadCapturePicture(picture, path, false)
 		cancel()
@@ -129,4 +134,47 @@ func TestModernCapturePictures(t *testing.T) {
 			t.Fatalf("%s cancelled preview replaced the selected image", format)
 		}
 	}
+}
+
+func TestCaptureHistoryReleasesImagesWhenHidden(t *testing.T) {
+	if os.Getenv("LAMHA_TEST_IMAGE_PREVIEWS") != "1" {
+		t.Skip("requires a GTK display")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	gtk.Init()
+
+	store, err := capture.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Directory(), "source.png")
+	if err := capture.WritePNG(path, image.NewNRGBA(image.Rect(0, 0, 640, 400))); err != nil {
+		t.Fatal(err)
+	}
+	app := gtk.NewApplication("io.github.lamha.HistoryTest", gio.ApplicationNonUnique)
+	if err := app.Register(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := &Window{window: gtk.NewApplicationWindow(app), store: store}
+	defer w.window.Destroy()
+	w.build()
+	w.Present()
+	if w.preview.Paintable() == nil || w.history.RowAtIndex(0) == nil {
+		t.Fatal("opening history did not load the capture")
+	}
+
+	w.Hide()
+	if w.preview.Paintable() != nil || w.history.RowAtIndex(0) != nil || w.historyLoaded {
+		t.Fatal("closing to the tray retained the preview or thumbnail rows")
+	}
+	if w.lastCapture == nil || w.lastCapture.Path != path {
+		t.Fatal("closing to the tray lost the latest capture")
+	}
+
+	w.Present()
+	if w.preview.Paintable() == nil || w.history.RowAtIndex(0) == nil {
+		t.Fatal("reopening history did not restore the capture")
+	}
+	w.Hide()
 }
